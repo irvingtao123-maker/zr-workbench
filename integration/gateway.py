@@ -1,0 +1,401 @@
+"""OpenCloud authorization-code client for the local workbench."""
+from __future__ import annotations
+import base64
+from dataclasses import dataclass, field
+import hashlib
+import hmac
+from http import HTTPStatus
+from http.cookies import SimpleCookie, CookieError
+import http.client
+import json
+import logging
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+import threading
+import time
+from contextlib import closing
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from server import ApiError, Cloud, CloudConnection, DATABASE, Handler, init_db
+from http.server import ThreadingHTTPServer
+import business
+import space_sync
+import workflow
+import managed_workflow
+
+ORIGIN = "https://localhost:19200"
+PREFIX = "/workbench-api/"
+HOME = "/workbench/"
+CALLBACK = ORIGIN + PREFIX + "callback"
+CLIENT = "zhongrong-workbench"
+COOKIE = "zr_cloud_session"
+PENDING_COOKIE = "zr_cloud_login"
+
+
+@dataclass
+class Session:
+    access: str
+    refresh: str
+    access_expiry: float
+    deadline: float
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    owner: str = ""
+    persist_dirty: bool = False
+    managed_grant: Path | None = None
+
+
+sessions = {}
+pending = {}
+lock = threading.Lock()
+
+
+def tokens(params):
+    conn = CloudConnection("cloud", 19200, timeout=12)
+    try:
+        conn.request("POST", "/konnect/v1/token", urlencode({"client_id": CLIENT, **params}),
+                     {"Host": "localhost:19200", "Content-Type": "application/x-www-form-urlencoded"})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError("云盘未接受本次授权，请重新登录。")
+        data = json.loads(response.read(65536))
+        if not data.get("access_token") or data.get("token_type", "").lower() != "bearer":
+            raise ValueError("云盘没有返回可用的访问凭证。")
+        return data
+    finally:
+        conn.close()
+
+
+# A binding grant is independent of the browser cookie. Only its rotating refresh
+# credential is stored on a separate mode-0700 volume outside database backups.
+grant_dir = Path(os.environ.get("SPACE_GRANTS_DIR", "/grants"))
+grants = {}
+online = {}
+due_discovery = {}
+wake = threading.Event()
+
+
+def grant_file(uid):
+    return grant_dir / hashlib.sha256(uid.encode()).hexdigest()
+
+
+def save_refresh(uid, refresh):
+    save_refresh_file(grant_file(uid), refresh)
+
+
+def save_refresh_file(dest, refresh):
+    tmp = dest.with_suffix(".new")
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(refresh)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, dest)
+
+
+def access_for(session):
+    with session.lock:
+        if session.access_expiry <= time.monotonic() + 15:
+            if not session.refresh:
+                raise ValueError("需要重新登录云盘")
+            data = tokens({"grant_type": "refresh_token", "refresh_token": session.refresh})
+            session.access = data["access_token"]
+            session.refresh = data.get("refresh_token") or session.refresh
+            session.access_expiry = time.monotonic() + int(data.get("expires_in", 300))
+            session.persist_dirty = True
+        if session.persist_dirty:
+            if session.managed_grant:
+                save_refresh_file(session.managed_grant, session.refresh)
+            else:
+                with lock:
+                    if session.owner and grants.get(session.owner) is session:
+                        save_refresh(session.owner, session.refresh)
+            session.persist_dirty = False
+        return session.access
+
+
+managed_session = None
+
+
+def managed_access():
+    global managed_session
+    path = grant_dir / "managed-refresh"
+    with lock:
+        if managed_session is None:
+            refresh = path.read_text(encoding="ascii").strip()
+            if not refresh:
+                raise ValueError("工作台云盘连接尚未授权")
+            managed_session = Session("", refresh, 0, 0, managed_grant=path)
+        session = managed_session
+    return access_for(session)
+
+
+def sync_session(uid):
+    with lock:
+        if uid not in grants:
+            path = grant_file(uid)
+            if path.exists():
+                grants[uid] = Session("",path.read_text(),0,0,owner=uid)
+        return grants.get(uid) or online.get(uid)
+
+
+def remember_binding(uid, session, enabled):
+    with session.lock, lock, workflow.connection() as state:
+        enabled = bool(state.execute("SELECT 1 FROM sync_bindings WHERE ownerId=? AND enabled=1 AND id NOT LIKE 'managed-%'", (uid,)).fetchone())
+        if enabled:
+            session.owner = uid
+            if session.refresh:
+                save_refresh(uid, session.refresh)
+                session.persist_dirty = False
+            elif grant_file(uid).exists():
+                # This new browser session has no offline credential. Keep the earlier
+                # delegated grant and its own rotation lock intact.
+                if uid not in grants:
+                    grants[uid] = Session("",grant_file(uid).read_text(),0,0,owner=uid)
+                return
+            grants[uid] = session
+        else:
+            grants.pop(uid,None)
+            grant_file(uid).unlink(missing_ok=True)
+    wake.set()
+
+
+def worker_once():
+    now = time.monotonic()
+    with lock:
+        for uid in list(online):
+            if online[uid].deadline <= now:
+                online.pop(uid)
+                due_discovery.pop(uid,None)
+        discovery = [(uid,s) for uid,s in online.items() if due_discovery.get(uid,0) <= now]
+        for uid,_ in discovery:
+            due_discovery[uid] = now+60
+    with workflow.connection() as db:
+        for uid,session in discovery:
+            try:
+                cloud = Cloud(access_for(session))
+                user = cloud.identity()
+                if user["id"] == uid:
+                    workflow.discover(db,cloud,user)
+                    if db.execute("SELECT 1 FROM sync_bindings WHERE ownerId=? AND enabled=1 AND id NOT LIKE 'managed-%'", (uid,)).fetchone():
+                        with lock:
+                            bound = grants.get(uid) is session
+                        if not bound:
+                            remember_binding(uid,session,True)
+            except (ApiError,business.BusinessError, ValueError, OSError) as exc:
+                logging.warning("空间发现暂缓 (%s)",type(exc).__name__)
+        owners = db.execute("""SELECT DISTINCT b.ownerId FROM sync_bindings b JOIN biz_users u ON u.id=b.ownerId
+                       WHERE u.status='active' AND b.enabled=1 AND b.id NOT LIKE 'managed-%' AND b.nextAt<=? AND b.leaseUntil<=?""",
+                       (time.time(),time.time())).fetchall()
+        progressed = managed_workflow.tick_due(db, workflow.prepare, workflow.commit)
+        for (uid,) in owners:
+            session = sync_session(uid)
+            if not session:
+                continue
+            try:
+                cloud = Cloud(access_for(session))
+                user = cloud.identity()
+                if user["id"] != uid:
+                    raise ValueError("云盘授权账号发生变化")
+                for bid in space_sync.schedule_ids(db,uid):
+                    try:
+                        space_sync.tick(db,cloud,user,bid,workflow.prepare,workflow.commit)
+                        progressed = True
+                    except business.BusinessError as exc:
+                        if exc.status not in (403,404):
+                            raise
+                        with db:
+                            db.execute("UPDATE sync_bindings SET state='revoked',error='项目归档或负责人权限已变化',nextAt=? WHERE id=?", (time.time()+60,bid))
+            except (ApiError, ValueError, OSError, http.client.HTTPException) as exc:
+                with db:
+                    db.execute("UPDATE sync_bindings SET state='error',error='云盘授权暂不可用，请重新登录后恢复同步',nextAt=? WHERE ownerId=? AND enabled=1 AND id NOT LIKE 'managed-%'",
+                               (time.time()+60,uid))
+        return progressed
+
+
+def sync_loop():
+    while True:
+        try:
+            delay = 0.1 if worker_once() else 3
+        except Exception as exc:
+            logging.error("空间同步暂缓 (%s)",type(exc).__name__)
+            delay = 5
+        wake.wait(delay)
+        wake.clear()
+
+
+def cookie(name, value, ttl):
+    return f"{name}={value}; Path={PREFIX}; Max-Age={ttl}; Secure; HttpOnly; SameSite=Lax"
+
+
+def return_to_workbench(requested):
+    url = urlsplit(requested)
+    if url.scheme or url.netloc:
+        return HOME
+    if url.path.rstrip("/") == "/workbench/admin":
+        return "/workbench/admin"
+    if url.path.rstrip("/") != "/workbench":
+        return HOME
+    params = parse_qs(url.query)
+    key = "view" if "view" in params else "cloudView"
+    view = params.get(key, [""])[0]
+    if view not in {"overview","projects","project-files","evidence","followup","search","asset","valuation",
+                    "flow","event","action","claim","opinion","review","investigation","delivery"}:
+        return HOME
+    result = {key: view}
+    project = params.get("project", [""])[0]
+    if 0 < len(project) <= 128 and project.isprintable():
+        result["project"] = project
+    fields = {"project-files": ("file","etag","note","location","fromTask"),
+              "followup": ("task","file","scope"), "investigation": ("viewId","edge","file"),
+              "flow": ("topicId",), "delivery": ("origin","sourceId")}
+    for name in fields.get(view, ()):
+        value = params.get(name, [""])[0]
+        if 0 < len(value) <= 512 and value.isprintable():
+            result[name] = value
+    return HOME + "?" + urlencode(result)
+
+
+class Workbench(Handler):
+    def log_message(self, *args):
+        pass  # Callback query parameters and credentials must not be logged.
+
+    def cookies(self):
+        jar = SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie", ""))
+        except CookieError:
+            pass
+        return {k: v.value for k, v in jar.items()}
+
+    def reply(self, status, body=None, *, location=None, cookies=()):
+        self.send_response(status)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if location:
+            self.send_header("Location", location)
+        for value in cookies:
+            self.send_header("Set-Cookie", value)
+        raw = json.dumps(body, ensure_ascii=False).encode() if body is not None else b""
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def authorize(self, query):
+        verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        state, browser_key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        now = time.monotonic()
+        requested = query.get("return", [HOME])[0]
+        dest = return_to_workbench(requested)
+        with lock:
+            for k in [k for k, v in pending.items() if v[0] <= now]:
+                del pending[k]
+            for k in [k for k, v in sessions.items() if v.deadline <= now]:
+                del sessions[k]
+            sessions.pop(self.cookies().get(COOKIE), None)
+            pending[browser_key] = (now + 300, state, verifier, dest)
+        args = {"client_id": CLIENT, "redirect_uri": CALLBACK, "response_type": "code",
+                "scope": "openid profile email offline_access", "state": state, "prompt": "login",
+                "code_challenge_method": "S256", "code_challenge": challenge}
+        return self.reply(303, location=ORIGIN + "/signin/v1/identifier/_/authorize?" + urlencode(args),
+                          cookies=[cookie(PENDING_COOKIE, browser_key, 300), cookie(COOKIE, "", 0)])
+
+    def callback(self, query):
+        with lock:
+            entry = pending.pop(self.cookies().get(PENDING_COOKIE), None)
+        if not entry or entry[0] < time.monotonic() or not hmac.compare_digest(entry[1], query.get("state", [""])[0]):
+            return self.reply(400, {"error": "授权已过期，请返回工作台重新连接。"})
+        code = query.get("code", [""])[0]
+        if not code:
+            return self.reply(303, location=HOME, cookies=[cookie(PENDING_COOKIE, "", 0)])
+        try:
+            data = tokens({"grant_type": "authorization_code", "code": code, "code_verifier": entry[2],
+                           "redirect_uri": CALLBACK})
+        except (ApiError, OSError, ValueError, http.client.HTTPException):
+            return self.reply(502, {"error": "交换云盘授权失败，请从项目资料页重新连接。"})
+        try:
+            uid = Cloud(data["access_token"]).identity()["id"]
+        except (ApiError, ValueError, OSError):
+            return self.reply(502, {"error": "无法核对当前云盘账号，请稍后重试"})
+        sid = secrets.token_urlsafe(32)
+        now = time.monotonic()
+        with lock:
+            sessions[sid] = Session(data["access_token"], data.get("refresh_token", ""),
+                                    now + int(data.get("expires_in", 300)), now + 8 * 3600,owner=uid)
+            online[uid] = sessions[sid]
+            due_discovery[uid] = 0
+        if grant_file(uid).exists():
+            remember_binding(uid,sessions[sid],True)
+        wake.set()
+        self.reply(303, location=entry[3],
+                   cookies=[cookie(COOKIE, sid, 8 * 3600), cookie(PENDING_COOKIE, "", 0)])
+
+    def authenticated(self):
+        sid = self.cookies().get(COOKIE)
+        with lock:
+            session = sessions.get(sid)
+        if not session or session.deadline <= time.monotonic():
+            self.reply(401, {"error": "请授权当前业务账号使用云盘资料。"})
+            return False
+        try:
+            access = access_for(session)
+        except (ApiError, OSError, ValueError, http.client.HTTPException):
+            with lock:
+                sessions.pop(sid, None)
+            self.reply(401, {"error": "云盘授权已到期，请重新连接。"})
+            return False
+        del self.headers["Authorization"]
+        self.headers["Authorization"] = "Bearer " + access
+        self.workbench_session = session
+        return True
+
+    def space_authorization(self, user, db):
+        if self.workbench_session.owner != user["id"]:
+            raise ApiError(403, "云盘授权账号发生变化")
+        enabled = db.execute("SELECT 1 FROM sync_bindings WHERE ownerId=? AND enabled=1 AND id NOT LIKE 'managed-%'",(user["id"],)).fetchone()
+        remember_binding(user["id"],self.workbench_session, bool(enabled))
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path == "/healthz":
+            try:
+                with closing(sqlite3.connect(DATABASE, timeout=2)) as db:
+                    ready = db.execute("SELECT 1 FROM biz_meta WHERE key='schema'").fetchone()
+            except sqlite3.Error:
+                ready = None
+            return self.reply(200 if ready else 503, {"ready": bool(ready)})
+        if url.path == PREFIX + "login":
+            return self.authorize(parse_qs(url.query))
+        if url.path == PREFIX + "callback":
+            return self.callback(parse_qs(url.query))
+        if self.authenticated():
+            super().do_GET()
+
+    def do_POST(self):
+        if self.headers.get("Origin") != ORIGIN:
+            return self.reply(HTTPStatus.FORBIDDEN, {"error": "此操作只能从本机工作台发起。"})
+        if urlsplit(self.path).path == PREFIX + "logout":
+            jar = self.cookies()
+            with lock:
+                session = sessions.pop(jar.get(COOKIE), None)
+                if session and online.get(session.owner) is session:
+                    online.pop(session.owner,None)
+                pending.pop(jar.get(PENDING_COOKIE), None)
+            return self.reply(200, {"ok": True}, cookies=[cookie(COOKIE, "", 0), cookie(PENDING_COOKIE, "", 0)])
+        if self.authenticated():
+            super().do_POST()
+
+
+def run():
+    init_db()
+    import asset_agent
+    asset_agent.start(DATABASE)
+    threading.Thread(target=sync_loop,name="space-sync",daemon=True).start()
+    with ThreadingHTTPServer(("0.0.0.0",8080),Workbench) as server:
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    run()

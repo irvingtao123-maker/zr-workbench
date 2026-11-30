@@ -1,0 +1,18 @@
+.iv-desk{background:#fff;border:1px solid #cad8d6;border-radius:5px;padding:22px;color:#213634;margin:0 0 18px}
+.iv-desk header,.iv-tools,.iv-save{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.iv-desk header{justify-content:space-between;margin-bottom:18px}
+.iv-desk h2,.iv-desk h3,.iv-desk h4{margin:0 0 8px}.iv-desk header span,.iv-field span,.iv-source span,.iv-desk dt{color:#526a66;font-size:.83rem}
+.iv-desk fieldset{padding:0;border:0;margin:0;min-width:0}.iv-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.iv-desk button,.iv-desk input,.iv-desk select,.iv-desk textarea{font:inherit;border:1px solid #b8c9c5;border-radius:4px;background:white;color:inherit;min-width:0;padding:.45em .65em}
+.iv-desk button{cursor:pointer;color:#18584d}.iv-desk button:disabled{opacity:.55;cursor:default}.iv-desk :focus-visible{outline:2px solid #187568;outline-offset:2px}.iv-desk a{color:#17685a}
+.iv-filter,.iv-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:12px}.iv-filter{padding-bottom:16px;border-bottom:1px solid #cfdbd8}
+.iv-field,.iv-identity label{display:grid;align-content:start;gap:4px;min-width:0}.iv-form{margin:12px 0;align-items:end}.iv-form textarea,.iv-field select[multiple]{min-height:4em}
+.iv-editor,.iv-identity,.iv-gap{border:1px solid #c6d6d1;background:#f6f9f7;padding:14px;margin-bottom:12px}
+.iv-layout{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(245px,1fr);gap:20px;margin-top:18px}
+.iv-layout aside{padding-left:18px;border-left:1px solid #cfdbd8;overflow-wrap:anywhere}
+.iv-empty{padding:28px 12px;color:#536b64;background:#f7f9f7}.iv-canvas{min-width:0}.iv-graph{max-height:440px;overflow:auto;border:1px solid #d6e2de;background:#f5f8f6;margin:6px 0 15px}.iv-graph svg{display:block;margin:auto;max-width:none}
+.iv-graph g[role=button]{cursor:pointer}.iv-graph text{text-anchor:middle;fill:#233b34;font-size:13px;pointer-events:none}.iv-vertex rect{fill:#fff;stroke:#9eafa6}.iv-vertex.focus rect{fill:#dceae1;stroke:#588175}.iv-graph .iv-type,.iv-graph .iv-state{fill:#50685f;font-size:10px}.iv-edge rect{fill:#f5f8f6}.iv-edge[aria-pressed=true] rect,.iv-graph g:focus-visible rect{stroke:#187568;stroke-width:2}.iv-graph g:focus-visible{outline:0}
+.iv-table{overflow-x:auto}.iv-table table{width:100%;font-size:.85rem;border-collapse:collapse}.iv-table th,.iv-table td{text-align:left;border-bottom:1px solid #dce4e1;padding:9px 5px}
+.iv-desk details>summary{cursor:pointer;padding:10px 0}.iv-save{padding:14px 0;align-items:flex-end}
+.iv-source{border-left:3px solid #77998c;background:#f4f8f6;padding:9px 12px;margin:8px 0}.iv-source strong,.iv-source span{display:block}.iv-source p,.iv-source blockquote{margin:5px 0}
+.iv-layout dl{display:grid;grid-template-columns:max-content 1fr;gap:5px 10px}.iv-layout dd{margin:0}.iv-gap{margin-top:12px}.iv-gap form{display:grid;gap:8px}
+@media(max-width:850px){.iv-layout{grid-template-columns:1fr}.iv-layout aside{border-left:0;border-top:1px solid #cfdbd8;padding:14px 0}.iv-desk{padding:14px}.iv-filter,.iv-form{grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr))}}

@@ -1,0 +1,47 @@
+.jr, .ops-board .pw-panel {display:grid; gap:16px; min-width:0;}
+.jr-tabs,.jr-week-list {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.jr-tabs {gap:22px;border-bottom:1px solid var(--border)}
+.jr-tabs button,.jr-week-list button,.jr-calendar button,.jr-milestones button,.ops-due button,.jr-team-bars button {color:var(--ink);border:0;background:transparent;text-align:left}
+.jr-tabs button {padding:8px 0;border-bottom:2px solid transparent}
+.jr-tabs button[aria-pressed=true] {font-weight:650;color:var(--pine);border-color:var(--pine)}
+.jr-week-list button {padding:4px 9px;border:1px solid var(--border);border-radius:3px;font-size:13px}
+.jr-week-list button[aria-pressed=true],.jr-calendar button[aria-pressed=true] {background:#e4f0ec;color:#174e47;border-color:#6b918a}
+.jr .pw-filters{margin:0}
+.jr-time-summary{display:flex;align-items:center;gap:48px;flex-wrap:wrap}
+.jr-time-summary>div:first-child{display:grid;gap:5px}.jr-time-summary>div>span{color:var(--muted);font-size:12px}
+.jr-time-summary>div>strong{font-size:24px;line-height:1.3}
+.jr-team-bars{display:grid;gap:7px;flex:1;min-width:min(250px,100%)}
+.jr-team-bars button{display:grid;grid-template-columns:minmax(60px,1fr) 2fr minmax(65px,auto);gap:10px;align-items:center;font-size:13px}
+.jr-team-bars i{height:7px;background:#e9eeee}.jr-team-bars b{display:block;height:100%;background:#478175}.jr-team-bars em{font-style:normal;text-align:right}
+.jr-history,.jr-milestones ol,.ops-due{list-style:none;padding:0;margin:0}
+.jr-history li,.ops-due button{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;padding:9px 0;border-bottom:1px solid var(--border);font-size:13px}
+.jr-history time,.ops-due time{color:var(--muted);font-variant-numeric:tabular-nums}
+.jr-history a{margin-left:auto}
+.jr-empty{padding:15px 0;color:var(--muted)}
+.jr-milestones{display:grid;gap:18px}.jr-milestone-row h3{margin-bottom:12px}
+.jr-milestones ol{display:flex;flex-wrap:wrap;row-gap:10px}
+.jr-milestones li{flex:1;min-width:110px;position:relative}
+.jr-milestones li:before{content:"";position:absolute;left:12px;right:2px;top:7px;border-top:2px solid #d9e1df}
+.jr-milestones li:last-child:before{display:none}
+.jr-milestones li button{display:grid;gap:3px;width:100%;position:relative;padding:2px 8px 0 0}
+.jr-milestones i{height:12px;width:12px;border-radius:50%;border:2px solid #a7b7b4;background:white;margin-bottom:6px}
+.jr-milestones [data-state=已完成] i{background:var(--pine);border-color:var(--pine)}
+.jr-milestones [data-state=办理中] i{border-color:var(--pine);box-shadow:0 0 0 3px #e4eeeb}
+.jr-milestones [data-state=待确认] i{border-color:#a46726}
+.jr-milestones span,.jr-milestones small,.ops-due span{font-size:12px;color:var(--muted)}
+.jr-milestones button:hover strong,.ops-due button:hover strong{text-decoration:underline}
+.jr-calendar{display:grid;grid-template-columns:repeat(14,minmax(38px,1fr));gap:4px;overflow-x:auto;padding:2px}
+.jr-calendar button{display:grid;justify-items:center;gap:3px;padding:7px 0;border:1px solid var(--border);border-radius:3px}
+.jr-calendar strong{font-size:17px;font-variant-numeric:tabular-nums}.jr-calendar small,.jr-calendar span{font-size:11px;color:var(--muted)}
+.jr-calendar .has-due span{color:var(--pine);font-weight:700}
+.ops-due button{width:100%}.ops-due span{margin-left:auto}
+.jr-read{display:grid;gap:10px;padding:14px 0}.jr-read p,.jr .pw-table .wrap{white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:700px){.jr-calendar{grid-template-columns:repeat(7,minmax(32px,1fr))}.jr-time-summary{gap:15px}.jr-milestones li{min-width:24%;font-size:13px}.jr-milestones li:before{right:3px}.jr-history li{gap:7px}}
+.jr-trend{border-top:1px solid var(--border);padding-top:12px}
+.jr-week-bars{display:flex;gap:10px;overflow:auto;margin-top:8px}
+.jr-week-bars button{min-width:64px;flex:1;display:grid;justify-items:center;gap:4px;padding:5px 2px;background:none;border:1px solid transparent;color:var(--muted);font-size:12px}
+.jr-week-bars em{font-style:normal;color:var(--ink)}
+.jr-week-bars i{display:flex;align-items:flex-end;justify-content:center;height:46px;width:100%;border-bottom:1px solid var(--border)}
+.jr-week-bars b{display:block;width:min(36px,65%);min-height:2px;background:#70968c}
+.jr-week-bars button[aria-pressed=true]{border-color:#8ba49d}
+.jr-week-bars button:hover b,.jr-week-bars button[aria-pressed=true] b{background:var(--pine)}
