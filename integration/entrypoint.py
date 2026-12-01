@@ -5,14 +5,18 @@ import pwd
 
 account = pwd.getpwnam("workbench")
 os.umask(0o077)
-key = Path("/run/secrets/openai_key")
+provider = os.environ.get("WORKBENCH_MODEL_PROVIDER", "openai").strip().lower()
+if provider not in {"openai", "deepseek"}:
+    raise SystemExit("模型服务配置无效。")
+name = provider + "_key"
+key = Path("/run/secrets") / name
 runtime = Path("/run/workbench")
 runtime.mkdir(exist_ok=True)
 os.chown(runtime, account.pw_uid, account.pw_gid)
-copy = runtime / "openai_key"
+copy = runtime / name
 copy.write_bytes(key.read_bytes() if key.exists() else b"")
 os.chown(copy, account.pw_uid, account.pw_gid)
-os.environ["OPENAI_KEY_FILE"] = str(copy)
+os.environ[provider.upper() + "_KEY_FILE"] = str(copy)
 os.setgroups([])
 os.setgid(account.pw_gid)
 os.setuid(account.pw_uid)

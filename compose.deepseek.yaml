@@ -1,0 +1,12 @@
+services:
+  integration:
+    environment:
+      WORKBENCH_MODEL_PROVIDER: deepseek
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+    volumes:
+      - type: bind
+        source: ./.local/deepseek_key
+        target: /run/secrets/deepseek_key
+        read_only: true
+        bind:
+          create_host_path: false

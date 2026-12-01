@@ -1,5 +1,6 @@
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import unittest
@@ -152,6 +153,77 @@ class AnalysisTests(unittest.TestCase):
         with self.assertRaisesRegex(a.AnalysisError, "密钥") as cm:
             a.analyze_document("demo.md", b"sample", True)
         self.assertEqual(cm.exception.status, 503)
+
+
+class DeepSeekExtractionTests(unittest.TestCase):
+    def setUp(self):
+        self.enter_patch(mock.patch.dict(os.environ, WORKBENCH_MODEL_PROVIDER="deepseek", DEEPSEEK_MODEL="deepseek-flash"))
+        self.openai_key = self.enter_patch(mock.patch.object(a, "KEY_FILE"))
+        self.key = self.enter_patch(mock.patch.object(a, "DEEPSEEK_KEY_FILE"))
+        self.key.read_text.return_value = "synthetic-deepseek-service-key"
+        self.transport = self.enter_patch(mock.patch.object(a.request, "build_opener"))
+        self.open = self.transport.return_value.open
+
+    def enter_patch(self, patch):
+        self.addCleanup(patch.stop)
+        return patch.start()
+
+    def response(self, content, finish="stop"):
+        message = {"role": "assistant", "content": content}
+        envelope = {"choices": [{"message": message, "finish_reason": finish}]}
+        self.open.return_value.__enter__.return_value.read.return_value = json.dumps(envelope).encode()
+
+    def analyze(self):
+        return a.analyze_document("测试.txt", "请补交回执。".encode(), True)
+
+    def test_direct_connection_with_separate_key_and_cited_json(self):
+        result = {"tasks": [{"location": "第 1 行", "quote": "请补交回执。"}], "findings": []}
+        self.response(json.dumps(result))
+        self.assertEqual(a.service_configuration(), {"provider": "DeepSeek", "model": "deepseek-flash", "keyConfigured": True})
+        extracted = self.analyze()
+        self.assertEqual(extracted["method"], "deepseek:deepseek-flash")
+        self.assertEqual(extracted["tasks"][0]["text"], "请补交回执。")
+        self.openai_key.read_text.assert_not_called()
+        req = self.open.call_args.args[0]
+        self.assertEqual(req.full_url, "https://api.deepseek.com/chat/completions")
+        body = json.loads(req.data)
+        self.assertEqual(req.get_header("Authorization"), "Bearer synthetic-deepseek-service-key")
+        self.assertNotIn("synthetic-deepseek-service-key", str(body))
+        self.assertEqual(body["response_format"], {"type": "json_object"})
+        self.assertEqual(body["thinking"], {"type": "disabled"})
+        self.assertIn("JSON Schema", body["messages"][0]["content"])
+        self.assertEqual(json.loads(body["messages"][1]["content"]), {"第 1 行": "请补交回执。"})
+        self.assertIsInstance(self.transport.call_args.args[0], a.request.ProxyHandler)
+        self.assertEqual(self.transport.call_args.args[0].proxies, {})
+        self.assertIsInstance(self.transport.call_args.args[1], a._NoRedirect)
+
+    def test_filtered_truncated_empty_or_invalid_schema_fails_closed(self):
+        for body, finish in [('{"findings":[],"tasks":[]}', "length"), ("", "stop"),
+                             ('{"findings":[]}', "stop"), ('{"findings":[],"tasks":[],"extra":1}', "stop"),
+                             ('{"findings":[{"location":"第 1 行","quote":false}],"tasks":[]}', "stop")]:
+            with self.subTest(body=body, finish=finish):
+                self.response(body, finish)
+                with self.assertRaisesRegex(a.AnalysisError, "DeepSeek 未返回完整"):
+                    self.analyze()
+        self.response('{"findings":[],"tasks":[{"location":"第 1 行","quote":"伪造引文"}]}')
+        with self.assertRaisesRegex(a.AnalysisError, "无法在指定位置"):
+            self.analyze()
+
+    def test_missing_key_does_not_send_or_fall_back_and_errors_are_redacted(self):
+        self.key.read_text.side_effect = FileNotFoundError()
+        with self.assertRaisesRegex(a.AnalysisError, "密钥"):
+            self.analyze()
+        self.open.assert_not_called()
+        self.openai_key.read_text.assert_not_called()
+        self.key.read_text.side_effect = None
+        self.open.side_effect = HTTPError("https://api.deepseek.com/chat/completions", 401, "private error", {}, None)
+        with self.assertRaisesRegex(a.AnalysisError, "DeepSeek 请求失败（HTTP 401）") as caught:
+            self.analyze()
+        self.assertNotIn("private error", str(caught.exception))
+        self.open.reset_mock()
+        with mock.patch.dict(os.environ, WORKBENCH_MODEL_PROVIDER="typo"), self.assertRaisesRegex(a.AnalysisError, "配置"):
+            self.analyze()
+        self.open.assert_not_called()
 
 
 if __name__ == "__main__":

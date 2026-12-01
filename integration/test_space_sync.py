@@ -152,6 +152,18 @@ class SpaceSyncTest(unittest.TestCase):
         second = self.db.execute("SELECT accountingEntity,enabled,useModel,state FROM sync_bindings WHERE id='second'").fetchone()
         self.assertEqual(tuple(second),("甲公司",0,0,"paused"))
 
+    def test_switching_provider_pauses_previously_authorized_sync(self):
+        self.bind(True)
+        with patch.dict(os.environ,WORKBENCH_MODEL_PROVIDER="deepseek",DEEPSEEK_MODEL="unit-model"):
+            sync.init(self.db)
+            row=self.db.execute("SELECT state,enabled,useModel FROM sync_bindings WHERE id=?",(self.bid,)).fetchone()
+            self.assertEqual(tuple(row),("paused",0,0))
+            self.assertEqual(sync.schedule_ids(self.db,ADMIN["id"]),[])
+            self.route("space-bindings",{"id":self.bid,"enabled":True,"useModel":True})
+            sync.init(self.db)
+            row=self.db.execute("SELECT enabled,useModel,modelTarget FROM sync_bindings WHERE id=?",(self.bid,)).fetchone()
+            self.assertEqual(tuple(row),(1,1,"deepseek:unit-model"))
+
     def test_deep_scan_survives_reopen_skips_large_and_deduplicates(self):
         self.bind(True)
         self.turn()

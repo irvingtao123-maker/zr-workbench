@@ -54,12 +54,22 @@ def _write(db):
 
 
 def init(db):
+    from model_permissions import model as current_model
     db.row_factory = sqlite3.Row
     with _write(db):
         for statement in SCHEMA:
             db.execute(statement)
         if "accountingEntity" not in {r[1] for r in db.execute("PRAGMA table_info(sync_bindings)")}:
             db.execute("ALTER TABLE sync_bindings ADD COLUMN accountingEntity TEXT NOT NULL DEFAULT ''")
+        if "modelTarget" not in {r[1] for r in db.execute("PRAGMA table_info(sync_bindings)")}:
+            # Prior deployments sent only to OpenAI. A provider switch must
+            # never transfer that standing authorization to a different API.
+            db.execute("ALTER TABLE sync_bindings ADD COLUMN modelTarget TEXT NOT NULL DEFAULT ''")
+            db.execute("UPDATE sync_bindings SET modelTarget=? WHERE useModel=1",
+                       (os.environ.get("OPENAI_MODEL") or "gpt-4.1-mini",))
+        db.execute("""UPDATE sync_bindings SET useModel=0,enabled=0,state='paused',
+                      error='提取服务已更换，请重新确认空间同步设置',lease='',leaseUntil=0
+                      WHERE useModel=1 AND modelTarget<>?""",(current_model(),))
         columns = {r[1] for r in db.execute("PRAGMA table_info(sync_files)")}
         for name in ("attempts", "retryAt"):
             if name not in columns:
@@ -314,8 +324,10 @@ def dispatch(db, cloud, user, operation, method, data):
             entity = account[0] if account else entity
             _set_project_account(db,pid,entity)
             bid = uuid4().hex
-            db.execute("""INSERT INTO sync_bindings(id,projectId,spaceId,ownerId,name,rootId,enabled,useModel,state,accountingEntity)
-                          VALUES (?,?,?,?,?,?,1,?,'queued',?)""", (bid, pid, drive["id"], uid, drive["name"], drive["rootId"], data["useModel"], entity))
+            from model_permissions import model as current_model
+            db.execute("""INSERT INTO sync_bindings(id,projectId,spaceId,ownerId,name,rootId,enabled,useModel,state,accountingEntity,modelTarget)
+                          VALUES (?,?,?,?,?,?,1,?,'queued',?,?)""", (bid, pid, drive["id"], uid, drive["name"], drive["rootId"], data["useModel"], entity,
+                                                                    current_model() if data["useModel"] else ""))
             business.append_audit(db, user, "space.bind", pid, bid, drive["name"])
         else:
             b = _binding(db, bid, uid, pid)
@@ -342,8 +354,10 @@ def dispatch(db, cloud, user, operation, method, data):
                 if entity != b["accountingEntity"]:
                     _set_project_account(db,pid,entity)
                 if (enabled, model, entity) != (b["enabled"], b["useModel"], b["accountingEntity"]):
-                    db.execute("""UPDATE sync_bindings SET enabled=?,useModel=?,accountingEntity=?,state=?,lease='',leaseUntil=0,
-                                  nextAt=0,error='' WHERE id=?""", (enabled, model, entity, "queued" if enabled else "paused", bid))
+                    from model_permissions import model as current_model
+                    target = (current_model() if model else "") if "useModel" in data else b["modelTarget"]
+                    db.execute("""UPDATE sync_bindings SET enabled=?,useModel=?,modelTarget=?,accountingEntity=?,state=?,lease='',leaseUntil=0,
+                                  nextAt=0,error='' WHERE id=?""", (enabled, model, target, entity, "queued" if enabled else "paused", bid))
                     if model != b["useModel"] or entity != b["accountingEntity"]:
                         db.execute("UPDATE sync_files SET state='pending',attempts=0,retryAt=0 WHERE binding=?", (bid,))
                     business.append_audit(db, user, "space.update", pid, bid, f"启用={enabled}，模型={model}，记账主体={entity}")
@@ -451,7 +465,7 @@ def _reason(exc):
     status = getattr(exc, "status", 500)
     # Messages from parsers or providers may contain input. Return only predefined labels.
     value = str(exc)
-    http_code = re.fullmatch(r"OpenAI 请求失败（HTTP ([0-9]{3})）。", value)
+    http_code = re.fullmatch(r"(?:OpenAI|DeepSeek) 请求失败（HTTP ([0-9]{3})）。", value)
     if http_code:
         code = int(http_code[1])
         return f"模型服务返回 HTTP {code}", code in (408, 429) or 500 <= code <= 599
@@ -468,10 +482,12 @@ def _reason(exc):
                           ("模型台账草稿格式", "模型返回的草稿格式无效"),
                           ("原文核验", "模型草稿与原文引用核验未通过"),
                           ("无法连接 OpenAI", "模型服务连接失败或超时"),
+                          ("无法连接 DeepSeek", "模型服务连接失败或超时"),
+                          ("DeepSeek 未返回完整可用", "模型返回的提取结果不完整"),
                           ("加密", "文件可能已加密、损坏或格式不受支持"),
                           ("字符", "文档正文超出可处理的字数或位置数")):
         if marker in value:
-            return label, marker in ("模型台账草稿格式", "原文核验", "无法连接 OpenAI")
+            return label, marker in ("模型台账草稿格式", "原文核验", "无法连接 OpenAI", "无法连接 DeepSeek", "DeepSeek 未返回完整可用")
     return {401: "云盘登录已到期", 403: "当前权限不足", 404: "文件或目录已移除",
             409: "文件版本或位置已变化", 413: "文件或目录超出处理限制",
             415: "不支持的文件格式", 422: "无法解析当前资料", 502: "云盘或模型服务请求未完成",

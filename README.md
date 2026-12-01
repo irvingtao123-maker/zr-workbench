@@ -55,6 +55,12 @@ docker compose ps
 
 本地资产识别可独立运行。如需补充资产线索，可在「处理记录 → 资产调查读取」一次授权目录内的当前版本，单份撤回。公开检索另行授权。管理后台「服务配置」显示服务商、模型和密钥配置状态。部署时将密钥写入本机 `.local/openai_key`，模型可通过 `.local/model.env` 的 `OPENAI_MODEL` 设置。修改宿主配置或替换密钥后重新创建 `integration` 容器。
 
+使用 DeepSeek 时，将后台凭据保存为 `.local/deepseek_key`（仅文件所有者可读写）。可选的 Compose 配置使用 `deepseek-flash`，直接连接 DeepSeek 官方接口。切换服务商后，请在「项目资料 → 处理记录」为要处理的资料版本重新授权。
+
+```sh
+docker compose -f compose.yaml -f compose.deepseek.yaml up -d --build --no-deps integration
+```
+
 ## 源码与验证
 
 - `workbench/` 保存 Next.js 依赖、锁文件、布局与前端测试，`overlay/` 保存工作台页面、样式和图表。前端构建使用仓库根目录作为 Docker 上下文。

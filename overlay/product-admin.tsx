@@ -119,6 +119,7 @@ function auditDetail(entry:Entry) {
   }
   if(entry.action==="space.analyze"||entry.action==="cloud.analyze"){
     if(detail.startsWith("openai:"))return "OpenAI · "+detail.slice(7);
+    if(detail.startsWith("deepseek:"))return "DeepSeek · "+detail.slice(9);
     if(detail.startsWith("local"))return "本地文字提取";
   }
   if(entry.action==="space.reanalyze")return detail==="整个空间"?"整个空间":"单份资料";

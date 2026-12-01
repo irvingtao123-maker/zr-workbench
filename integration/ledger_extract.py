@@ -4,11 +4,10 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal, InvalidOperation
-import os
 import re
 import unicodedata
 
-from analysis import AnalysisError, _segments, ensure_model_input_safe, structured_response
+from analysis import AnalysisError, _segments, configured_model, ensure_model_input_safe, provider_id, structured_response
 
 
 # A category also needs a textual cue. Formal opinions and approvals must remain attributed quotations.
@@ -618,7 +617,7 @@ def extract_ledger_drafts(name: str, body: bytes, *, training: bool = False, acc
     if not training and (DEMO_DOCUMENT.search(document) or re.search(r"虚构演练资料[｜|· ]*仅供平台测试",document)):
         return {"drafts":[], "method":"local:source-check", "warnings":warnings, "findings":[], "tasks":[],
                 "summary":"材料声明其中数据用于演示、测试或为虚构示例，未生成业务草稿。"}
-    model = os.getenv("OPENAI_MODEL") or "gpt-4.1-mini"
+    model = configured_model()
     batches = list(_batches(segments))
     instructions = INSTRUCTIONS.format(scope=TRAINING_SCOPE if training else NORMAL_SCOPE)
     from contextvars import copy_context
@@ -669,5 +668,5 @@ def extract_ledger_drafts(name: str, body: bytes, *, training: bool = False, acc
             tasks.append(note)
         else:
             findings.append(note)
-    return {"drafts":rows,"method":"openai:"+model,"warnings":warnings,"findings":findings,"tasks":tasks,
+    return {"drafts":rows,"method":provider_id()+":"+model,"warnings":warnings,"findings":findings,"tasks":tasks,
             "summary":f"已分析 {len(segments)} 处原文，生成 {len(rows)} 条待核业务草稿。"}

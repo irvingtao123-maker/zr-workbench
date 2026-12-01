@@ -25,6 +25,7 @@ from office_ingest import OfficeIngestError, extract_office_records, size_limit
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_CHARS = 60_000
 KEY_FILE = Path(os.environ.get("OPENAI_KEY_FILE", "/run/secrets/openai_key"))
+DEEPSEEK_KEY_FILE = Path(os.environ.get("DEEPSEEK_KEY_FILE", "/run/secrets/deepseek_key"))
 TASK_PATTERN = re.compile(r"待办|待补|待核|尚需|应当|[应须][在于]|须提交|请.{0,20}(?:补|核|提|确认|联系|办理)|截止|需[在要补提交核于]|务必|任务|TODO|deadline", re.I)
 FACT_PATTERN = re.compile(r"金额|日期|已支付|到账|合同|欠款|申报|万元|亿元|\d{2,}|agreement|payment|amount", re.I)
 
@@ -267,17 +268,46 @@ def ensure_model_input_safe(segments):
         raise AnalysisError("材料中含疑似凭据或私钥配置，已跳过模型处理。请移除敏感配置后另存提交。")
 
 
+def provider_id():
+    provider = os.environ.get("WORKBENCH_MODEL_PROVIDER", "openai").strip().lower()
+    if provider not in {"openai", "deepseek"}:
+        raise AnalysisError("模型服务配置无效。", 503)
+    return provider
+
+
+def configured_model():
+    if provider_id() == "deepseek":
+        return os.getenv("DEEPSEEK_MODEL") or "deepseek-flash"
+    return os.getenv("OPENAI_MODEL") or "gpt-4.1-mini"
+
+
 def _service_key():
+    key_file = DEEPSEEK_KEY_FILE if provider_id() == "deepseek" else KEY_FILE
     try:
-        key = KEY_FILE.read_text(encoding="ascii").strip()
+        key = key_file.read_text(encoding="ascii").strip()
     except (OSError, UnicodeError):
         return ""
     return key if all(33 <= ord(c) <= 126 for c in key) else ""
 
 
 def service_configuration():
-    from model_permissions import model
-    return {"provider": "OpenAI", "model": model(), "keyConfigured": bool(_service_key())}
+    return {"provider": "DeepSeek" if provider_id() == "deepseek" else "OpenAI",
+            "model": configured_model(), "keyConfigured": bool(_service_key())}
+
+
+def _valid_extraction_json(value, schema):
+    # All extraction schemas use closed objects with every field required.
+    # Chat Completions JSON mode enforces JSON syntax only.
+    kind = schema.get("type")
+    if kind == "object":
+        fields = schema["properties"]
+        return (isinstance(value, dict) and set(value) == set(fields)
+                and all(_valid_extraction_json(value[name], spec) for name, spec in fields.items()))
+    if kind == "array":
+        return isinstance(value, list) and all(_valid_extraction_json(item, schema["items"]) for item in value)
+    if kind == "boolean":
+        return type(value) is bool
+    return kind == "string" and isinstance(value, str) and ("enum" not in schema or value in schema["enum"])
 
 
 def structured_response(segments, model, instructions, name, schema, max_tokens):
@@ -285,29 +315,52 @@ def structured_response(segments, model, instructions, name, schema, max_tokens)
     key = _service_key()
     if not key:
         raise AnalysisError("模型分析密钥未配置或格式无效。", 503)
-    payload = {
-        "model": model, "store": False, "max_output_tokens": max_tokens,
-        "instructions": instructions,
-        "input": json.dumps(segments, ensure_ascii=False),
-        "text": {"format": {"type": "json_schema", "name": name, "strict": True, "schema": schema}},
-    }
-    req = request.Request("https://api.openai.com/v1/responses", data=json.dumps(payload).encode(),
+    document = json.dumps(segments, ensure_ascii=False)
+    deepseek = provider_id() == "deepseek"
+    if deepseek:
+        label = "DeepSeek"
+        url = "https://api.deepseek.com/chat/completions"
+        prompt = instructions + "\n仅返回符合以下 JSON Schema 的 JSON 对象。\n" + json.dumps(schema, ensure_ascii=False)
+        payload = {"model": model, "messages": [{"role": "system", "content": prompt},
+                                                {"role": "user", "content": document}],
+                   "response_format": {"type": "json_object"}, "max_tokens": max_tokens,
+                   "thinking": {"type": "disabled"}}
+    else:
+        label = "OpenAI"
+        url = "https://api.openai.com/v1/responses"
+        payload = {"model": model, "store": False, "max_output_tokens": max_tokens,
+                   "instructions": instructions, "input": document,
+                   "text": {"format": {"type": "json_schema", "name": name, "strict": True, "schema": schema}}}
+    req = request.Request(url, data=json.dumps(payload).encode(),
                           headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     from model_permissions import before_send
     guard = before_send.get()
     if guard:
         guard()
     try:
-        with request.build_opener(_NoRedirect()).open(req, timeout=90) as res:
+        # The existing HTTPS_PROXY, when set, belongs to the OpenAI route.
+        handlers = [request.ProxyHandler({}), _NoRedirect()] if deepseek else [_NoRedirect()]
+        with request.build_opener(*handlers).open(req, timeout=90) as res:
             response = res.read(512_001)
     except error.HTTPError as exc:
-        raise AnalysisError(f"OpenAI 请求失败（HTTP {exc.code}）。", 502) from None
+        raise AnalysisError(f"{label} 请求失败（HTTP {exc.code}）。", 502) from None
     except (OSError, HTTPException, error.URLError):
-        raise AnalysisError("无法连接 OpenAI 或请求超时。", 502) from None
+        raise AnalysisError(f"无法连接 {label} 或请求超时。", 502) from None
     try:
         if len(response) > 512_000:
             raise ValueError
         data = json.loads(response)
+        if deepseek:
+            choices = data["choices"]
+            if not isinstance(choices, list) or len(choices) != 1 or choices[0]["finish_reason"] != "stop":
+                raise ValueError
+            message = choices[0]["message"]
+            if message["role"] != "assistant" or message.get("tool_calls") or not isinstance(message["content"], str):
+                raise ValueError
+            result = json.loads(message["content"])
+            if not _valid_extraction_json(result, schema):
+                raise ValueError
+            return result
         if data["status"] != "completed":
             raise ValueError
         blocks = [part for message in data["output"] if message.get("type") == "message"
@@ -315,8 +368,8 @@ def structured_response(segments, model, instructions, name, schema, max_tokens)
         if len(blocks) != 1 or blocks[0]["type"] != "output_text":
             raise ValueError
         return json.loads(blocks[0]["text"])
-    except (UnicodeError, TypeError, ValueError, KeyError, AttributeError):
-        raise AnalysisError("OpenAI 未返回完整可用的分析结果。", 502) from None
+    except (UnicodeError, TypeError, ValueError, KeyError, AttributeError, RecursionError):
+        raise AnalysisError(f"{label} 未返回完整可用的分析结果。", 502) from None
 
 
 def analyze_document(name: str, body: bytes, use_model: bool = False) -> dict:
@@ -326,9 +379,13 @@ def analyze_document(name: str, body: bytes, use_model: bool = False) -> dict:
     segments = _segments(name, body, warnings)
     if use_model:
         ensure_model_input_safe(segments)
-    model = os.getenv("OPENAI_MODEL") or "gpt-4.1-mini"
-    selected = _model(segments, model) if use_model else _local(segments)
-    result = {"method": "openai:" + model if use_model else "local"}
+    if use_model:
+        model = configured_model()
+        selected = _model(segments, model)
+        result = {"method": provider_id() + ":" + model}
+    else:
+        selected = _local(segments)
+        result = {"method": "local"}
     for field in ("findings", "tasks"):
         rows = selected.get(field) if isinstance(selected, dict) else None
         if not isinstance(rows, list) or len(rows) > 8:

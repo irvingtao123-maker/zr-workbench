@@ -100,6 +100,29 @@ class QueueTest(unittest.TestCase):
             self.db.execute("UPDATE extraction_folders SET nextAt=0")
         self.assertTrue(queue.tick(self.db))
 
+    def test_provider_switch_requires_fresh_consent_and_keeps_file_exclusions(self):
+        self.call("batch",folder="root")
+        old_snapshot = self.call(folder="root")["batchSnapshot"]
+        with self.db:
+            self.db.execute("INSERT INTO model_grants VALUES(?,?,?,?,?,0,1,'lead','')",
+                            model_permissions.keys("P",self.other,"v1"))
+        with patch.dict(os.environ,WORKBENCH_MODEL_PROVIDER="deepseek",DEEPSEEK_MODEL="test-chat"):
+            self.assertFalse(queue.tick(self.db))
+            self.remote.assert_not_called()
+            self.assertEqual(self.db.execute("SELECT count(*) FROM extraction_jobs WHERE state='cancelled'").fetchone()[0],2)
+            with self.assertRaises(server.ApiError):
+                self.call("batch",folder="root",batchSnapshot=old_snapshot)
+            self.assertEqual(self.call("batch",folder="root")["counts"]["queued"],2)
+            self.assertTrue(queue.tick(self.db))
+            self.assertTrue(queue.tick(self.db))
+            snapshot=self.call(folder="root")
+            self.assertEqual((snapshot["counts"]["done"],snapshot["counts"]["cancelled"]),(1,1))
+            self.assertEqual(self.remote.call_count,1)
+            self.assertEqual(self.remote.call_args.args[1],"test-chat")
+            with self.db:
+                self.assertEqual(model_permissions._processed_count(self.db,"P",self.file,"v1",model_permissions.model()),1)
+        self.assertIsNone(model_permissions._processed_count(self.db,"P",self.file,"v1",model_permissions.model()))
+
     def test_batch_recurses_deduplicates_and_stages_candidates(self):
         self.store.add("产品/空白.bin",b"x")
         snapshot = self.call("batch")

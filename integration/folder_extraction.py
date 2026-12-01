@@ -116,7 +116,7 @@ def _asset_selection(db, project, folder, files):
     # A revoked version needs a new individual decision. Bulk actions never restore it.
     model = model_permissions.model()
     known = set(tuple(row) for row in db.execute(
-        "SELECT file,etag FROM asset_model_jobs WHERE project=? AND model=?", (project,model)))
+        "SELECT file,etag FROM asset_model_jobs WHERE project=? AND (model=? OR enabled=0)", (project,model)))
     candidates = sorted((f["id"],f["etag"]) for f in files.values()
                         if (f["id"],f["etag"]) not in known and not _unsupported(f))
     return candidates,_digest(project,folder,"assets",candidates)
@@ -285,7 +285,12 @@ def _run(db, job, token):
         # An explicit exclusion of this file version has priority over its folder.
         grant = conn.execute("""SELECT enabled,revision FROM model_grants WHERE project=? AND file=? AND etag=? AND purpose=? AND model=?""",
                              model_permissions.keys(p,file,etag)).fetchone()
-        if grant and not grant["enabled"]:
+        # A bulk grant for another service cannot reinstate an individually
+        # excluded file. An explicit grant to the new service can do so.
+        revoked = grant is None and conn.execute("""SELECT 1 FROM model_grants
+            WHERE project=? AND file=? AND etag=? AND purpose=? AND enabled=0 LIMIT 1""",
+            (p,file,etag,model_permissions.PURPOSE)).fetchone()
+        if revoked or (grant and not grant["enabled"]):
             raise ApiError(403,"此版本的外部处理授权已撤回")
         return grant["revision"] if grant else 0
     result = model_permissions.dispatch(db,user,"POST",dict(projectId=p,fileId=file,etag=etag,
@@ -310,6 +315,9 @@ def tick(db):
                            (int(not permission),int(permission),"授权已变化，请重新开启" if permission else "读取文件夹失败，稍后重试",
                             rule["project"],rule["folder"],rule["revision"]))
     with business._transaction(db,True):
+        db.execute("""UPDATE extraction_jobs SET state='cancelled',error='提取服务已更换，请重新确认处理范围',
+                      token='',leaseUntil=0 WHERE model<>? AND state IN ('queued','running')""",
+                   (model_permissions.model(),))
         job = db.execute("""SELECT rowid AS jobId,* FROM extraction_jobs WHERE state='queued'
                             OR (state='running' AND leaseUntil<=?) ORDER BY rowid LIMIT 1""",(time.time(),)).fetchone()
         if not job:

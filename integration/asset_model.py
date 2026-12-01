@@ -305,7 +305,7 @@ def tick(db, project, cloud, files):
         guard()
         with cloud.download(fid,meta["etag"]) as src:
             body = read_limited(src,size_limit(meta["name"]))
-        result, dropped = extract(meta["name"],body,model,guard)
+        result, dropped = extract(meta["name"],body,analysis.configured_model(),guard)
         guard()
         with business._transaction(db,True):
             guard(False)

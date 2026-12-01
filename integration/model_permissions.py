@@ -2,12 +2,12 @@
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 import json
-import os
 import sqlite3
 import time
 from uuid import uuid4
 
 import business
+import analysis
 import managed_space
 from managed_workflow import project_cloud
 from server import ApiError, key_values, same_version
@@ -35,7 +35,10 @@ def init(db):
 
 
 def model():
-    return os.getenv("OPENAI_MODEL") or "gpt-4.1-mini"
+    # Existing OpenAI grants use the bare model name in their primary key.
+    name = analysis.configured_model()
+    provider = analysis.provider_id()
+    return name if provider == "openai" else provider + ":" + name
 
 
 def keys(project,file,etag):
@@ -127,7 +130,7 @@ def _processed_count(db, p, file, etag, selected_model):
     if not row or not row["requested_model"] or not same_version(row["analyzed_etag"],etag):
         return None
     method = json.loads(row["analysis"] or "{}").get("method")
-    if method not in ("openai:"+selected_model, "local:source-check"):
+    if selected_model != model() or method not in (analysis.provider_id()+":"+analysis.configured_model(), "local:source-check"):
         return None
     return db.execute("SELECT count(*) FROM ai_drafts WHERE project=? AND file=? AND trim(etag,?)=?",
                       (p,file,'"',etag.strip('"'))).fetchone()[0]
