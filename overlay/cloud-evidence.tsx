@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { processingMessage } from "./processing-message";
 import "./files.css";
 
 type Note = { text: string; quote?: string; location?: string };
@@ -51,7 +52,7 @@ function quote(note: Note) {
 }
 
 export default function CloudEvidence({ actor, projects, view, projectId, clientMode=false, onSessionChange }: {
-  actor: string; projects: {id:string; name:string; access?:string; archived?:boolean}[]; view: CloudView; projectId?: string; clientMode?: boolean; onSessionChange?: () => void;
+  actor: string; projects: {id:string; name:string; access?:string; archived?:boolean; managedFiles?:boolean}[]; view: CloudView; projectId?: string; clientMode?: boolean; onSessionChange?: () => void;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [signedOut, setSignedOut] = useState(false);
@@ -120,7 +121,7 @@ export default function CloudEvidence({ actor, projects, view, projectId, client
       });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
-        failure = typeof body?.error === "string" ? body.error : "操作未完成（HTTP " + response.status + "）。";
+        failure = typeof body?.error === "string" ? processingMessage(body.error) : "操作未完成（HTTP " + response.status + "）。";
       }
     } catch {
       failure = "请求中断，请核对云盘记录后再试。";
@@ -194,10 +195,12 @@ export default function CloudEvidence({ actor, projects, view, projectId, client
           <div className="pw-file-detail">
           <div className="pw-actions">
             <button className="pw-button" type="button" disabled={busy} onClick={()=>void download(record)}>下载原文</button>
-            {!clientMode&&!filesPage&&canWrite&&<><button className="pw-button" type="button" disabled={busy} onClick={()=>void submit("analyze",{...identity,useModel:false},"本地提取完成。")}>本地提取</button>
-            <button className="pw-button" type="button" disabled={busy} onClick={()=>{
-              if(window.confirm("将「"+record.name+"」提取出的正文发送给 OpenAI 分析？"))void submit("analyze",{...identity,useModel:true},"文件分析已更新。");
-            }}>用 OpenAI 分析</button></>}
+            {!clientMode&&!filesPage&&canWrite&&<><button className="pw-button" type="button" disabled={busy} onClick={()=>void submit("analyze",{...identity,useModel:false},"原文摘录已更新。")}>摘录原文要点</button>
+            {project?.managedFiles
+              ? <a className="pw-link" href={"/workbench/?"+new URLSearchParams({view:"project-files",project:record.projectId,file:record.fileId,etag:record.etag})}>打开阅卷</a>
+              : <button className="pw-button" type="button" disabled={busy} onClick={()=>{
+                  if(window.confirm("将《"+record.name+"》的正文发送至外部服务，提取原文要点和待办？"))void submit("analyze",{...identity,useModel:true},"原文要点和待办已更新。");
+                }}>提取要点与待办</button>}</>}
           </div>
           {!filesPage&&!clientMode && (record.stale
             ? <p role="status">云盘原件已更新，需重新提取后才能查看当前版本的摘录。</p>
@@ -213,7 +216,7 @@ export default function CloudEvidence({ actor, projects, view, projectId, client
           <details className="pw-file-version"><summary>来源与版本</summary>
             <dl><dt>所属项目</dt><dd>{project?.name || record.projectId} · {record.projectId}</dd>
               {record.etag&&<><dt>原件版本</dt><dd><code>{record.etag}</code></dd></>}
-              {!filesPage&&!clientMode&&record.method&&<><dt>提取方式</dt><dd>{record.method.startsWith("openai:")?"OpenAI · "+record.method.slice(7):record.method.startsWith("local")?"本地提取":record.method}</dd></>}
+              {!filesPage&&!clientMode&&record.method&&<><dt>处理方式</dt><dd>{record.method.startsWith("local")?"服务器摘录":"外部服务提取"}</dd></>}
             </dl>
           </details>
           </div>

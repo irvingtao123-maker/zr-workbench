@@ -8,6 +8,7 @@ import re
 import sqlite3
 import unicodedata
 from uuid import UUID, uuid4
+import legal_register
 
 
 class BusinessError(Exception):
@@ -79,7 +80,7 @@ def init(db):
             for statement in DDL[1:]:
                 db.execute(statement)
             db.execute("INSERT INTO biz_meta VALUES ('schema','1')")
-        elif version[0] not in {"1", "2", "3", "4"}:
+        elif version[0] not in {"1", "2", "3", "4", "5"}:
             raise RuntimeError("无法识别业务数据库版本")
         if not version or version[0] == "1":
             db.execute("ALTER TABLE biz_entries ADD COLUMN clientVisible INTEGER NOT NULL DEFAULT 0")
@@ -97,6 +98,10 @@ def init(db):
             db.execute("""UPDATE biz_entries SET cashDirection=CASE status WHEN '实收' THEN 'income' ELSE 'expense' END
                           WHERE type='flow' AND status IN ('实收','实付')""")
             db.execute("UPDATE biz_meta SET value='4' WHERE key='schema'")
+        if not version or version[0] in {"1", "2", "3", "4"}:
+            db.execute("ALTER TABLE biz_entries ADD COLUMN legalDetails TEXT NOT NULL DEFAULT '{}'")
+            db.execute("ALTER TABLE biz_entries ADD COLUMN legalHistory TEXT NOT NULL DEFAULT '[]'")
+            db.execute("UPDATE biz_meta SET value='5' WHERE key='schema'")
 
 
 def _now():
@@ -398,10 +403,7 @@ def _entry(db, pid, entry_id):
                      (entry_id, pid)).fetchone()
     if not row:
         raise BusinessError(404, "业务记录不存在")
-    result = dict(row)
-    result.pop("deleted")
-    result["clientVisible"] = bool(result["clientVisible"])
-    return result
+    return legal_register.decode(row)
 
 
 def _search(db, actor, data):
@@ -425,24 +427,29 @@ def _search(db, actor, data):
     if data.get("q") != "" and "q" in data:
         term = _string(data["q"], "检索词", 300)
         fields = ("title", "source", "notes", "status", "assignee", "fromParty", "toParty", "amount", "auctionAmount", "date", "dueDate", "transferRef", "outstandingAmount")
+        if actor["role"] != "client":
+            fields += ("legalDetails",)
         sql += " AND (" + " OR ".join(f"instr(lower(e.{field}),lower(?))>0" for field in fields) + ")"
         params.extend([term] * len(fields))
     rows = db.execute(sql + " ORDER BY e.updatedAt DESC,e.id", params)
-    return {"entries": [{k: (bool(r[k]) if k == "clientVisible" else r[k]) for k in r.keys() if k != "deleted"}
-                        for r in rows]}
+    entries = (legal_register.decode(r, actor["role"] == "client") for r in rows)
+    return {"entries": [row for row in entries if not row.get("legalDetails", {}).get("opinionId") or
+                        legal_register.sources_visible(db, actor, row)]}
 
 
 def _entries(db, actor, method, data):
     if method == "GET":
         return _search(db, actor, data)
     pid = _project(db, actor, data.get("projectId"), write=True)["id"]
-    _check_keys(data, FIELDS | {"id", "projectId", "version", "deleted"})
+    _check_keys(data, FIELDS | {"id", "projectId", "version", "deleted", "legalDetails"})
     previous = None
     if "id" in data:
         entry_id = _string(data["id"], "记录编号", 128, True)
         previous = _entry(db, pid, entry_id)
         if previous["type"] not in READ_TYPES[actor["role"]]:
             raise BusinessError(404, "业务记录不存在")
+        if previous["type"] in ("opinion","review") and not legal_register.sources_visible(db, actor, previous):
+            raise BusinessError(404, "送审原件不可访问")
         if previous["type"] not in WRITE_TYPES[actor["role"]]:
             raise BusinessError(403, "当前角色无权修改此类记录")
         _check_version(data, previous["version"])
@@ -509,6 +516,11 @@ def _entries(db, actor, method, data):
     }
     for key, limit in (("notes", 24000), ("source", 3000), ("assignee", 300), ("fromParty", 300), ("toParty", 300)):
         cleaned[key] = _string(values.get(key, ""), key, limit)
+    details, decisions = legal_register.clean(db, pid, actor, kind, {**values, **cleaned}, previous)
+    changed_fields = [FIELD_NAMES[key] for key in cleaned if previous and previous[key] != cleaned[key]]
+    if previous and "legalDetails" in data and data["legalDetails"] != previous.get("legalDetails", {}):
+        changed_fields.append("专业字段")
+    cleaned.update(legalDetails=details, legalHistory=decisions)
     when = _now()
     # Columns here only come from the fixed cleaned mapping, never from client keys.
     if previous:
@@ -522,9 +534,8 @@ def _entries(db, actor, method, data):
                    (entry_id, pid, when, when, *cleaned.values()))
     detail = cleaned["title"]
     if previous:
-        changes = [FIELD_NAMES[key] for key in cleaned if previous[key] != cleaned[key]]
-        if changes:
-            detail += " · 修改" + "、".join(changes)
+        if changed_fields:
+            detail += " · 修改" + "、".join(changed_fields)
         if previous["clientVisible"] != publish:
             detail += " · " + ("已向项目客户发布" if publish else "已撤回客户可见性")
     elif publish:

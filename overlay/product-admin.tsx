@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ArrowLeft, ArrowRight, Check, ClipboardList, Folder, FolderOpen, Layers, LogOut, Plus, RefreshCw, Search, ShieldCheck, Users, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ClipboardList, Folder, FolderOpen, Layers, LogOut, Plus, RefreshCw, Search, Settings, ShieldCheck, Users, X } from "lucide-react";
 import "../admin.css";
 
 type Role = "admin" | "manager" | "lawyer" | "client";
@@ -13,12 +13,12 @@ type Project = {id: string; name: string; description: string; archived: boolean
 type Member = {userId: string; name: string; username: string; access: Access; version: number};
 type Entry = {id: number | string; at: string | number; actorId: string; actorName: string; action: string; projectId?: string; entityId?: string; detail?: unknown};
 type Lists = {users: Account[]; projects: Project[]; audit: Entry[]};
-type Section = "accounts" | "projects" | "audit";
+type Section = "accounts" | "projects" | "audit" | "service";
 type Editor = {type: "user"; user: Account} | {type: "project"; project?: Project} | {type:"directory"} | null;
 const roles: Record<Role,string> = {admin:"系统管理员",manager:"项目经理",lawyer:"律师",client:"委托人"};
 const statuses: Record<Status,string> = {pending:"待审批",active:"已启用",disabled:"已停用"};
 const accessNames: Record<Access,string> = {viewer:"查看",submitter:"查看并交资料",editor:"编辑",manager:"项目负责人"};
-const sections = [{id:"accounts",title:"账号与授权",icon:Users},{id:"projects",title:"项目与成员",icon:FolderOpen},{id:"audit",title:"操作审计",icon:ClipboardList}] as const;
+const sections = [{id:"accounts",title:"账号与授权",icon:Users},{id:"projects",title:"项目与成员",icon:FolderOpen},{id:"service",title:"服务配置",icon:Settings},{id:"audit",title:"操作审计",icon:ClipboardList}] as const;
 const prefix = "/workbench-api/";
 const returnUrl = "/workbench/admin";
 
@@ -102,6 +102,10 @@ const auditActions:Record<string,string>={
   "cloud.visibility":"调整文件可见范围","node.create":"建立办理节点","node.publish":"发布节点进展",
   "node.submit":"提交办理事项","node.return":"退回补正","node.confirm":"确认事项完成","node.reassign":"移交经办人",
   "space.bind":"关联项目空间","space.update":"更改空间设置","space.reanalyze":"重新处理资料","space.analyze":"后台处理资料","ai.adopt":"采纳待核记录",
+  "model.grant":"授权本版台账提取","model.revoke":"撤回本版台账提取","model.extract":"提取本版业务事项",
+  "extraction.batch":"批量提取现有资料","extraction.enable":"开启目录自动提取","extraction.disable":"停用目录自动提取",
+  "extraction.retry":"重试资料提取","extraction.cancel":"停止资料提取","asset.model.grant":"授权本版资产调查",
+  "extraction.asset-batch":"批量授权资产调查","asset.model.revoke":"撤回资产调查授权","asset.assign-product":"确认产品归属",
 };
 function auditDetail(entry:Entry) {
   const detail=typeof entry.detail==="string"?entry.detail:"";
@@ -114,7 +118,7 @@ function auditDetail(entry:Entry) {
     return detail.replace(/\b(viewer|submitter|editor|manager|remove)$/,word=>labels[word]);
   }
   if(entry.action==="space.analyze"||entry.action==="cloud.analyze"){
-    if(detail.startsWith("openai:"))return "云端模型提取";
+    if(detail.startsWith("openai:"))return "OpenAI · "+detail.slice(7);
     if(detail.startsWith("local"))return "本地文字提取";
   }
   if(entry.action==="space.reanalyze")return detail==="整个空间"?"整个空间":"单份资料";
@@ -199,6 +203,25 @@ function MemberList({project,accounts,report,onChanged}:{project:Project;account
   </section>;
 }
 
+function ServiceConfiguration({refreshToken}:{refreshToken:number}){
+  const [service,setService]=useState<{provider:string;model:string;keyConfigured:boolean}|null>(null);
+  const [error,setError]=useState("");
+  useEffect(()=>{
+    let current=true;
+    setError("");setService(null);
+    api<{provider:string;model:string;keyConfigured:boolean}>("service-config")
+      .then(value=>{if(current)setService(value);})
+      .catch(e=>{if(current)setError(errorText(e));});
+    return ()=>{current=false;};
+  },[refreshToken]);
+  return <section className="adm-panel"><h2>外部资料提取</h2>
+    {error?<p className="adm-error" role="alert">{error}</p>:service?<dl className="adm-service">
+      <dt>服务商</dt><dd>{service.provider}</dd><dt>模型</dt><dd>{service.model}</dd>
+      <dt>API 密钥</dt><dd>{service.keyConfigured?"已配置":"未配置或格式无效"}</dd>
+    </dl>:<p role="status">正在读取服务配置…</p>}
+  </section>;
+}
+
 export default function ProductAdmin(){
   const [section,setSection]=useState<Section>("accounts");
   const [me,setMe]=useState<Account|null|undefined>(undefined);
@@ -276,6 +299,7 @@ export default function ProductAdmin(){
             <td><span className={"adm-tag "+(p.archived?"disabled":"active")}>{p.archived?"已归档":"进行中"}</span></td><td><div className="adm-row"><button className="adm-link" onClick={()=>setSelectedProject(p.id)}>管理成员</button><button className="adm-link" onClick={()=>{setFault("");setEditor({type:"project",project:p});}}>编辑项目</button></div></td></tr>)}</tbody></table></div>:<Empty>{query?"没有匹配的项目。":"暂无项目，可创建首个项目。"}</Empty>}</section>
           {selected&&<MemberList key={selected.id} project={selected} accounts={lists.users} report={report} onChanged={refresh}/>}</>}
         {section==="audit"&&<AuditList data={lists}/>}
+        {section==="service"&&<ServiceConfiguration refreshToken={rev.current}/>}
       </main>
     </>}
     {editor&&<Dialog title={editor.type==="directory"?"新建云盘账号":editor.type==="user"?(editor.user.status==="pending"?"审批账号":"编辑账号授权"):editor.project?"编辑项目":"新建项目"} busy={saving} onClose={()=>{setEditor(null);setFault("");}}>

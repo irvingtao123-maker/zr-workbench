@@ -16,7 +16,7 @@ type Period={id:string;account:string;observer:string;currency:string;start:stri
   income:string;expense:string;expected:string|null;delta:string|null;status:string;fileId:string;etag:string;location:string;missing:string;version:number;overlap:boolean};
 type Snapshot={files:FileInfo[];transactions:Transaction[];count:number;candidates:Candidate[];candidateCount:number;edges:Edge[];edgeCount:number;
   topics:{id:string;name:string}[];totals:Record<string,string>[];observer:string;observers:string[];periods:Period[]};
-type Props={projectId:string;actorId:string;editable:boolean};
+type Props={projectId:string;actorId:string;editable:boolean;periodFor?:string};
 type Fields=Record<string,unknown>;
 type Post=<T=Record<string,unknown>>(fields:Fields)=>Promise<T>;
 const kinds:Record<string,string>={income:"实收",expense:"实付",internal:"内部调拨",contract:"合同约定",claim:"待核余额"};
@@ -40,7 +40,7 @@ function Pager({start,count,change}:{start:number;count:number;change:(n:number)
     <button type="button" disabled={!start} onClick={()=>change(Math.max(0,start-50))}>上一页</button>
     <button type="button" disabled={start+50>=count} onClick={()=>change(start+50)}>下一页</button></div>;
 }
-type TablePreview={headers:string[];samples:string[][];count:number;sheets:string[]};
+type TablePreview={headers:string[];mapping?:Record<string,number>;samples:string[][];count:number;sheets:string[]};
 function Intake({project,files,periods,post,onDone}:{project:string;files:FileInfo[];periods:Period[];post:Post;onDone:()=>void}){
   const [mode,setMode]=useState("manual"),[fid,setFid]=useState(files[0]?.id||""),[sheet,setSheet]=useState("");
   const [preview,setPreview]=useState<TablePreview|null>(null),[kind,setKind]=useState("income");
@@ -81,7 +81,7 @@ function Intake({project,files,periods,post,onDone}:{project:string;files:FileIn
     {mode==="table"&&preview&&<><strong>明细预览 · {preview.count} 行</strong>{preview.sheets.length>1&&<label>工作表<select disabled={busy} value={sheet||preview.sheets[0]} onChange={e=>{setSheet(e.target.value);setPreview(null)}}>{preview.sheets.map(s=><option key={s}>{s}</option>)}</select></label>}
       <div className="rc-scroll"><table><thead><tr>{preview.headers.map((h,i)=><th key={i}>{h}</th>)}</tr></thead><tbody>{preview.samples.map((r,i)=><tr key={i}>{r.map((v,j)=><td key={j}>{v}</td>)}</tr>)}</tbody></table></div>
       <label>日期格式<select name="dateSystem"><option value="">年月日文本</option><option value="1900">Excel 日期序号（1900）</option><option value="1904">Excel 日期序号（1904）</option></select></label>
-      <div className="rc-fields">{Object.entries(columns).map(([k,l])=>{const idx=preview.headers.findIndex(h=>h===l||h===k);return <label key={k}>{l}
+      <div className="rc-fields">{Object.entries(columns).map(([k,l])=>{const idx=preview.mapping?.[k]??preview.headers.findIndex(h=>h===l||h===k);return <label key={k}>{l}
         <select name={"map_"+k} defaultValue={idx<0?"":String(idx)} required={["date","payer","payee"].includes(k)}>
           <option value="">未映射</option>{preview.headers.map((h,i)=><option key={i} value={i}>{h||"列 "+(i+1)}</option>)}</select></label>})}</div></>}
     {err&&<p role="alert">{err}</p>}<button disabled={busy||!file}>{mode==="table"?(preview?"确认映射并导入":"读取表头和样例"):"登记"}</button>
@@ -107,17 +107,19 @@ function RouteLedger({edge,projectId,actorId,query,close}:{edge:Edge;projectId:s
     <Pager start={offset} count={rows.count} change={setOffset}/></>}</aside>;
 }
 
-function Desk({projectId,actorId,editable}:Props){
+function Desk({projectId,actorId,editable,periodFor}:Props){
   const [snap,setSnap]=useState<Snapshot|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
-  const [query,setQuery]=useState<Record<string,string>>({}),[stamp,refresh]=useState(0),[tab,setTab]=useState("ledger");
+  const [query,setQuery]=useState<Record<string,string>>(()=>{const q=new URLSearchParams(window.location.search);return Object.fromEntries(["observer","currency"].flatMap(k=>q.get(k)?[[k,q.get(k)!]]:[]));}),[stamp,refresh]=useState(0),[tab,setTab]=useState("ledger");
   const [focus,setFocus]=useState<Candidate|null>(null),[choice,setChoice]=useState<Candidate|null>(null);
   const [checked,setChecked]=useState<string[]>([]),[note,setNote]=useState(""),[topicName,setTopicName]=useState("");
   const [drawEdge,setDrawEdge]=useState<Edge|null>(null);
+  const defaultView=useRef(false);
   const [intake,setIntake]=useState(false),[notice,setNotice]=useState("");
   const keys=useRef(new Map<string,string>());
   useEffect(()=>{
     const url=new URLSearchParams(window.location.search);
     const transactionId=url.get("transactionId"),topicId=url.get("topicId");
+    if(periodFor)return;
     if(transactionId){setQuery({transactionId});setExpanded(transactionId);document.getElementById("fund-ledger")?.scrollIntoView({block:"start"});}
     else if(topicId)setQuery({topicId});
   },[]);
@@ -128,9 +130,9 @@ function Desk({projectId,actorId,editable}:Props){
     const qs=new URLSearchParams({projectId,expectedActorId:actorId,...query});
     fetch(base+"?"+qs,{cache:"no-store",signal:controller.signal}).then(async res=>{
       const body=await res.json();if(!res.ok)throw Error(body.error||"读取失败");return body as Snapshot;
-    }).then(data=>{if(!controller.signal.aborted)setSnap(data)}).catch(e=>{if(!controller.signal.aborted)setError(e.message)});
+    }).then(data=>{if(!controller.signal.aborted){setSnap(data);if(!defaultView.current){defaultView.current=true;const url=new URLSearchParams(window.location.search);if(periodFor)setTab("period");else if(["graph","review","period"].includes(url.get("flowTab")||""))setTab(url.get("flowTab")!);else if(!data.count&&data.candidateCount&&!url.has("transactionId")&&!url.has("topicId"))setTab("review");}}}).catch(e=>{if(!controller.signal.aborted)setError(e.message)});
     return ()=>controller.abort();
-  },[projectId,actorId,query,stamp]);
+  },[projectId,actorId,query,stamp,periodFor]);
   const post:Post=async(fields)=>{
     const signature=JSON.stringify(fields);const requestId=keys.current.get(signature)||crypto.randomUUID();keys.current.set(signature,requestId);
     const resp=await fetch(base,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...pageBase,...fields,requestId}),cache:"no-store"});
@@ -157,13 +159,14 @@ function Desk({projectId,actorId,editable}:Props){
     amount:BigInt(e.amount.replace(".","")),movements:[]}));
   const [expanded,setExpanded]=useState("");
   const [undoRow,setUndoRow]=useState<Transaction|null>(null);
+  const periods=periodFor?snap?.periods.filter(row=>row.observer===periodFor)||[]:snap?.periods||[];
   return <section className="rc-desk" id="fund-ledger" aria-label="资金核对">
-    <header><div><h2>资金核对</h2></div>{editable&&<button onClick={()=>setIntake(v=>!v)}>{intake?"收起登记":"登记凭证 / 导入"}</button>}</header>
+    {!periodFor&&<header><div><h2>银行凭证登记</h2></div>{editable&&<button onClick={()=>setIntake(v=>!v)}>{intake?"收起登记":"登记凭证 / 导入"}</button>}</header>}
     {error&&<div role="alert">{error} <button onClick={()=>refresh(n=>n+1)}>刷新</button></div>}
     {notice&&<p role="status">{notice}</p>}
     {intake&&snap&&<Intake files={snap.files} periods={snap.periods} project={projectId} post={post} onDone={()=>{setIntake(false);reset();setTab("review");refresh(n=>n+1);setNotice("已登记。")}}/>}
-    <div className="rc-tabs">{[["ledger","交易明细"],["review","待核凭证"],["graph","资金图"],["period","账户账期"]].map(([key,title])=>
-      <button key={key} type="button" aria-pressed={key===tab} onClick={()=>setTab(key)}>{title}</button>)}</div>
+    {!periodFor&&<div className="rc-tabs">{[["ledger","交易明细"],["review","凭证核对"],["graph","资金流向"],["period","账户对账"]].map(([key,title])=>
+      <button key={key} type="button" aria-pressed={key===tab} onClick={()=>setTab(key)}>{title}</button>)}</div>}
     {snap&&<>{query.transactionId&&<button className="pw-link" onClick={()=>{setQuery({});setExpanded("");const url=new URL(window.location.href);url.searchParams.delete("transactionId");window.history.replaceState(null,"",url);}}>清除单笔定位，查看全部交易</button>}{(tab==="ledger"||tab==="graph")&&<div className="rc-toolbar"><label>调查专题<select value={query.topicId||""} onChange={e=>{setChecked([]);change({topicId:e.target.value,payer:"",payee:"",observer:"",currency:"",direction:"",start:"",end:"",graphCurrency:""})}}><option value="">全部已核</option>{snap.topics.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
       {query.topicId&&<a href={"/workbench/?"+new URLSearchParams({view:"delivery",project:projectId,origin:"reconciliation",sourceId:query.topicId})}>生成底稿</a>}
       <label>观察主体<select value={snap.observer} onChange={e=>{setChecked([]);change({observer:e.target.value,topicId:"",payer:"",payee:""})}}>{snap.observers.map(o=><option key={o}>{o}</option>)}</select></label>
@@ -193,8 +196,8 @@ function Desk({projectId,actorId,editable}:Props){
           <button disabled={busy||!note.trim()} onClick={()=>decide("hold",focus)}>暂缓</button></>}</div>}
         {snap.candidates.length?<div className="rc-scroll"><table><thead><tr><th>原件位置</th><th>日期 / 流水号</th><th>收付双方</th><th>金额</th><th>核验</th></tr></thead><tbody>{snap.candidates.map(c=><tr key={c.id}><td><Source project={projectId} item={c.evidence}/></td><td>{c.date}<small>{c.reference}</small></td><td>{c.payer} → {c.payee}</td><td>{c.amount} {c.currency}</td><td>{c.stale?"原件已换版":c.transactionId?"已核":c.state==="hold"?"暂缓":"待核"} <button onClick={()=>focus?setChoice(c):compare(c)}>{focus?"对照":"核对"}</button></td></tr>)}</tbody></table></div>:<p>{focus?"没有同额或同流水号的其他凭证。":"暂无待核凭证。"}</p>}
         <Pager start={Number(query.candidateOffset||0)} count={snap.candidateCount} change={n=>change({candidateOffset:String(n)})}/></>}
-      {tab==="period"&&<>{snap.periods.length?<div className="rc-scroll"><table><thead><tr>{["账户 / 期间","币种","期初","流入 / 流出","应有期末","单列期末","差额","状态 / 依据"].map(h=><th key={h}>{h}</th>)}</tr></thead>
-        <tbody>{snap.periods.map(p=><tr key={p.id}><td>{p.account}<small>{p.start} 至 {p.end} · {p.observer}</small></td><td>{p.currency}</td><td>{money(p.opening)}</td><td>{money(p.income)} / {money(p.expense)}</td><td>{money(p.expected)}</td><td>{money(p.closing)}</td><td>{money(p.delta)}</td><td>{p.status} {p.missing}{p.overlap?" · 账期重叠":""}<a className="rc-source" href={link(projectId,p)}>原页 · {p.location}</a></td></tr>)}</tbody></table></div>:<p>尚未登记账户对账期间。</p>}</>}
+      {tab==="period"&&<>{periods.length?<div className="rc-scroll"><table><thead><tr>{["账户 / 期间","币种","期初","流入 / 流出","应有期末","单列期末","差额","状态 / 依据"].map(h=><th key={h}>{h}</th>)}</tr></thead>
+        <tbody>{periods.map(p=><tr key={p.id}><td>{p.account}<small>{p.start} 至 {p.end} · {p.observer}</small></td><td>{p.currency}</td><td>{money(p.opening)}</td><td>{money(p.income)} / {money(p.expense)}</td><td>{money(p.expected)}</td><td>{money(p.closing)}</td><td>{money(p.delta)}</td><td>{p.status} {p.missing}{p.overlap?" · 账期重叠":""}<a className="rc-source" href={link(projectId,p)}>原页 · {p.location}</a></td></tr>)}</tbody></table></div>:<p>尚未登记账户对账期间。</p>}</>}
     </>}
     {!snap&&!error&&<p role="status">正在核对原件版本…</p>}
   </section>;

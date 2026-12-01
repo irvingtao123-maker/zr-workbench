@@ -1,7 +1,8 @@
 "use client";
 import {useEffect,useState} from "react";
+import {processingMessage} from "./processing-message";
 
-type Permission={model:string;purpose:string;revision:number;canGrant:boolean;canRun:boolean;enabled:boolean;count?:number};
+type Permission={revision:number;canGrant:boolean;canRun:boolean;enabled:boolean;count?:number};
 type SourceProps={projectId:string;fileId:string;etag:string;actorId:string};
 type Candidate={id:string;title:string;quote:string;location:string;dueDate:string;taskId?:string|null};
 export function CandidateFollowups({projectId,fileId,etag,actorId,draftId,refresh=0,onAssigned}:SourceProps&{draftId?:string;refresh?:number;onAssigned?:()=>void}){
@@ -38,7 +39,7 @@ export default function ModelPermission({projectId,fileId,etag,actorId}:{project
     const c=new AbortController();setPerm(null);setMessage("");
     fetch("/workbench-api/model-permissions?"+new URLSearchParams(params),{cache:"no-store",signal:c.signal})
       .then(async r=>{const json=await r.json();if(!r.ok)throw Error(json.error);if(!c.signal.aborted)setPerm(json);})
-      .catch(e=>{if(!c.signal.aborted)setMessage(e.message);});
+      .catch(e=>{if(!c.signal.aborted)setMessage(processingMessage(e.message));});
     return ()=>c.abort();
   },[expanded,projectId,fileId,etag,actorId]);
   async function act(action:string){
@@ -47,12 +48,12 @@ export default function ModelPermission({projectId,fileId,etag,actorId}:{project
     try{const r=await fetch("/workbench-api/model-permissions",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({...params,action,revision:perm.revision})});
       const json=await r.json();if(!r.ok)throw Error(json.error);setPerm(json);
       if(action==="run")reload(n=>n+1);
-      setMessage(action==="run"?"已生成 "+json.count+" 条待核候选。":action==="grant"?"本版本授权已记录。":"本版本授权已撤回。");
-    }catch(e){setMessage(e instanceof Error?e.message:"操作失败");}finally{setBusy(false);}
+      setMessage(action==="run"?"已生成 "+json.count+" 条待核事项。":action==="grant"?"已允许提取此版本。":"已撤回此版本的提取授权。");
+    }catch(e){setMessage(e instanceof Error?processingMessage(e.message):"操作失败");}finally{setBusy(false);}
   }
-  return <details onToggle={e=>setExpanded(e.currentTarget.open)}><summary>本版本模型授权</summary>{perm&&<div>
-    <p>{perm.model} · {perm.purpose} · {perm.enabled?"已授权":"未授权"}</p>
-    <div className="pw-actions">{perm.canGrant&&<button type="button" className="pw-button" disabled={busy} onClick={()=>void act(perm.enabled?"revoke":"grant")}>{perm.enabled?"撤回授权":"允许此版本用于该用途"}</button>}
-    {perm.canRun&&perm.enabled&&<button type="button" className="pw-button" disabled={busy} onClick={()=>void act("run")}>提取待核候选</button>}</div>
+  return <details onToggle={e=>setExpanded(e.currentTarget.open)}><summary>单份资料提取</summary>{perm&&<div>
+    <p>{perm.enabled?"本版已获准将正文发送至外部服务，用于提取台账和补证事项。":"提取时会将此版本正文发送至外部服务，用于生成待核台账和补证事项。"}</p>
+    <div className="pw-actions">{perm.canGrant&&<button type="button" className="pw-button" disabled={busy} onClick={()=>void act(perm.enabled?"revoke":"grant")}>{perm.enabled?"撤回本版授权":"允许提取此版本"}</button>}
+    {perm.canRun&&perm.enabled&&<button type="button" className="pw-button" disabled={busy} onClick={()=>void act("run")}>提取业务事项</button>}</div>
     {expanded&&perm.canRun&&<CandidateFollowups projectId={projectId} fileId={fileId} etag={etag} actorId={actorId} refresh={stamp}/>}</div>}{message&&<p role="status">{message}</p>}</details>;
 }

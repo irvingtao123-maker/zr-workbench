@@ -314,7 +314,7 @@ def _create_note_task(db, project, actor, note_id, file, request, data):
 def _change_task(db, access, actor, op, data):
     fields = {"projectId","expectedActorId","taskId","version","action"}
     fields.update({"submit":{"note","fileId","etag"}, "return":{"note"}, "confirm":{"note"},
-                   "reassign":{"assigneeId"}}[op])
+                   "reassign":{"assigneeId","note"}}[op])
     business._check_keys(data, fields)
     task_id = business._string(data.get("taskId"), "动作编号", 80, True)
     project = access["id"]
@@ -357,7 +357,7 @@ def _change_task(db, access, actor, op, data):
         if member["id"] == assignee:
             raise ApiError(400, "请选择另一位经办人")
         state,assignee,generation,file,etag = "pending",member["id"],generation+1,None,None
-        note = "移交给"+member["name"]
+        note = "移交给"+member["name"]+("。"+note if note else "")
     else:
         if task["state"] != "submitted":
             raise ApiError(409, "只有已提交的动作可以确认或退补")

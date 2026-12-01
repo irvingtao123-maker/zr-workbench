@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+import ai_drafts
 import asset_agent
 import asset_discovery
 import business
@@ -101,6 +102,46 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT file,etag FROM case_file_notes").fetchone()[:],("contract","v1"))
         self.cloud.denied.add("contract")
         self.assertFalse(self.call()["gapTasks"])
+
+    def test_review_queue_excludes_company_assets_and_moves_assigned_fact_to_product(self):
+        self.cloud.put("warehouse","资产名称：库房。\n评估值：人民币 800 万元。","库房估值.txt")
+        self.cloud.put("corporate","资产名称：大厦。资产类别：公司固有资产。\n评估价值：人民币 900 万元。","自有资产.txt")
+        asset_discovery.sync(self.db,"P",self.cloud)
+        queue=self.call(view="attribution")
+        self.assertNotIn("files",queue)
+        self.assertNotIn("modelFiles",self.call(view="desk"))
+        self.assertNotIn("facts",self.call(view="files"))
+        self.assertFalse(self.call("viewer",view="attribution")["canEdit"])
+        self.assertFalse(any(f["ownership"]=="公司固有" or f["productId"] for f in queue["facts"]))
+        fact=next(f for f in queue["facts"] if f["sources"][0]["fileId"]=="warehouse")
+        self.cloud.denied.add("warehouse")
+        self.assertNotIn(fact["id"],[f["id"] for f in self.call(view="attribution")["facts"]])
+        self.cloud.denied.clear()
+        pid=queue["products"][0]["id"]
+        args=dict(factId=fact["id"],productId=pid,reason="经办人核对合同附件中的库房权属条款")
+        with self.assertRaises(business.BusinessError):
+            self.call("viewer","assign-product",**args)
+        self.call(action="assign-product",**args)
+        self.assertNotIn(fact["id"],[f["id"] for f in self.call(view="attribution")["facts"]])
+        self.assertTrue(any(f["productId"]==pid and f["sources"][0]["fileId"]=="warehouse" for f in self.call(view="desk")["facts"]))
+
+    def test_post_cash_uses_the_official_register_and_preserves_evidence_on_retry(self):
+        ai_drafts.init(self.db)
+        self.db.commit()
+        f=next(item for item in self.call()["facts"] if item["kind"]=="income" and item["currency"]=="CNY")
+        args=dict(factId=f["id"],productId=f["productId"],expectedStatus=f["status"])
+        with self.assertRaises(server.ApiError):
+            self.call("law","post-cash",**args)
+        first=self.call("manager","post-cash",**args)
+        self.assertEqual(self.call("manager","post-cash",**args),first)
+        actual=self.db.execute("SELECT * FROM biz_entries WHERE type='flow'").fetchall()
+        self.assertEqual(len(actual),1)
+        self.assertEqual((actual[0]["status"],actual[0]["amount"],actual[0]["transferRef"]),("实收",f["amount"],f["reference"]))
+        saved=next(row for row in self.call()["facts"] if row["id"]==f["id"])
+        self.assertEqual(saved["officialEntryId"],first["entryId"])
+        refs=self.db.execute("SELECT binding,file,etag FROM ai_drafts WHERE adopted=?",(first["entryId"],)).fetchall()
+        self.assertTrue(all(space_sync.source_current(self.db,*ref) for ref in refs))
+        self.assertTrue({"statement"}<={ref["file"] for ref in refs})
 
     def auth(self):
         product=self.call()["products"][0]

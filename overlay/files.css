@@ -87,10 +87,10 @@
 .rf-header {padding:18px clamp(14px,2vw,26px);border-bottom:1px solid var(--border);align-items:flex-end}
 .rf-header h2 {margin:9px 0 0;overflow-wrap:anywhere;font-size:1.25rem}
 .rf-header .pw-button {flex:none}
-.rf-body {display:grid;grid-template-columns:minmax(0,1.22fr) minmax(280px,1fr)}
+.rf-body {display:grid;grid-template-columns:minmax(0,1.85fr) minmax(290px,1fr)}
 .rf-body.rf-document-only {grid-template-columns:minmax(0,1fr)}
 .rf-paper,.rf-review {min-width:0;padding:17px clamp(14px,1.4vw,22px)}
-.rf-paper {background:#faf9f5}
+.rf-paper {background:#f8f7f2}
 .rf-review {border-left:1px solid var(--border)}
 .rf-section-title {padding-bottom:11px;border-bottom:1px solid var(--border)}
 .rf-section-title h3,.rf-section-title>span,.rf-desk .pw-link,.rf-context {display:inline-flex;align-items:center;gap:6px}

@@ -6,6 +6,7 @@ import threading
 import unittest
 from contextlib import closing, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import server
@@ -39,6 +40,19 @@ def analysis(*args):
 
 
 class RecordsTest(unittest.TestCase):
+    def test_service_configuration_requires_an_active_admin(self):
+        replies = []
+        handler = SimpleNamespace(path=server.API+"service-config", command="GET",
+                                  cloud_client=lambda: self.cloud, write_json=lambda status, value: replies.append((status,value)))
+        with patch("analysis.service_configuration", return_value={"keyConfigured":False}) as settings:
+            server.Handler.dispatch(handler)
+            self.assertEqual(replies, [(200, {"keyConfigured":False})])
+            self.cloud.user = "another-account"
+            with self.assertRaises(server.ApiError) as denied:
+                server.Handler.dispatch(handler)
+            self.assertEqual(denied.exception.status, 403)
+            settings.assert_called_once()
+
     def test_shared_record_does_not_expose_its_storage_folder(self):
         data=server.record_for({"project":"P","file":"F","analyzed_etag":"","bound_etag":"v1","analysis":None},
                                {"name":"告知书.pdf","etag":"v1","size":10,"parentId":"private","path":"内部/告知书.pdf"})

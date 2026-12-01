@@ -357,6 +357,10 @@ def schedule_ids(db, user_id, now=None):
 
 
 def source_current(db, binding_id, file_id, etag):
+    if binding_id.startswith("asset-posted:"):
+        # Official postings have immutable citations. readable() still checks live cloud etag and ACL.
+        return bool(db.execute("""SELECT 1 FROM ai_drafts WHERE binding=? AND file=? AND etag=?
+            AND project=? AND adopted IS NOT NULL LIMIT 1""",(binding_id,file_id,etag,binding_id.removeprefix("asset-posted:"))).fetchone())
     if binding_id.startswith("manual-version:"):
         return bool(db.execute("""SELECT 1 FROM manual_sources m JOIN project_files f USING(project,file)
             WHERE m.project=? AND m.file=? AND f.analyzed_etag=?""",

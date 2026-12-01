@@ -23,6 +23,16 @@ def docx(text):
 
 
 class AnalysisTests(unittest.TestCase):
+    @mock.patch.object(a, "KEY_FILE")
+    def test_service_configuration_returns_presence_only(self, key_file):
+        key_file.read_text.return_value = "test-service-credential"
+        info = a.service_configuration()
+        self.assertEqual(set(info), {"keyConfigured", "model", "provider"})
+        self.assertTrue(info["keyConfigured"])
+        self.assertNotIn("test-service-credential", json.dumps(info))
+        key_file.read_text.side_effect = FileNotFoundError()
+        self.assertFalse(a.service_configuration()["keyConfigured"])
+
     def test_deadline_wordings_are_tasks(self):
         for obligation in ("须于", "应于", "需在", "应在", "须在"):
             line = f"经办律师{obligation}11月30日前补交付款凭证。"

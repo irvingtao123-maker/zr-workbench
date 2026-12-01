@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, Download, Folder, FolderPlus, FolderUp, Search, Upload } from "lucide-react";
 import { downloadResponse } from "./cloud-evidence";
 import ReviewFile from "./review-file";
+import {recordReturnHref} from "./project-context";
+import FolderProcessing from "./folder-processing";
 
 type Visibility = "internal"|"submission"|"shared";
 type ProjectFile = {
@@ -13,7 +15,7 @@ type ProjectFile = {
 };
 type ProjectFolder = {id:string; name:string; submittedBy?:string};
 type Listing = {actorId:string; canUpload:boolean; canUploadInternal:boolean; canManageVisibility:boolean; files:ProjectFile[];
-  folders?:ProjectFolder[]; breadcrumbs?:ProjectFolder[]; canCreateFolder?:boolean};
+  folderId?:string; folders?:ProjectFolder[]; breadcrumbs?:ProjectFolder[]; canCreateFolder?:boolean};
 type Attachment = {id:string; etag:string};
 type FileTask = {id:string; title:string; kind:string; canSubmit:boolean; attachment:Attachment|null; events?:{attachment?:Attachment|null}[]};
 type TaskNode = {title:string; tasks:FileTask[]};
@@ -140,7 +142,7 @@ export default function ManagedFiles({projectId,actorId,onExpired,onViewEvidence
     }
     if(id)url.searchParams.set("file",id);else url.searchParams.delete("file");
     url.searchParams.delete("note");
-    for(const key of ["etag","location","fromTask","backScope","backDue","backNode","backState","backWho","fromAsset","productId","factId","assetTab","flowCurrency","flowStart","flowEnd","cashRoute","flowList","assetDate","assetState","assetScope","graphFocus","graphPage"])url.searchParams.delete(key);
+    for(const key of ["etag","location","fromTask","backScope","backDue","backNode","backState","backWho","fromAsset","productId","factId","assetTab","flowCurrency","flowStart","flowEnd","cashRoute","flowList","assetDate","assetState","assetScope","graphFocus","graphPage","flowBook","flowTab","fromLedger","review","backView","backEntry","backReview","ledgerKind","ledgerScope","ledgerQ","reviewFact"])url.searchParams.delete(key);
     window.history.pushState(null,"",url);
     setOpenFile(id);setFocusNote("");setNotice("");setActionError("");
   }
@@ -368,13 +370,18 @@ export default function ManagedFiles({projectId,actorId,onExpired,onViewEvidence
     const assetView=route.get("fromAsset");
     const fromAsset=assetView&&["investigation","asset","valuation","flow"].includes(assetView);
     const assetBack=new URLSearchParams({project:projectId,view:fromAsset?assetView:"investigation"});
-    for(const k of ["productId","factId","assetTab","flowCurrency","flowStart","flowEnd","cashRoute","flowList","assetDate","assetState","assetScope","graphFocus","graphPage"]){
+    for(const k of ["productId","factId","assetTab","flowCurrency","flowStart","flowEnd","cashRoute","flowList","assetDate","assetState","assetScope","graphFocus","graphPage","flowBook","flowTab"]){
       const v=route.get(k);if(v)assetBack.set(k,v);
     }
-    if(!current)return <section className="pw-panel"><p>文件不可用，或已无权查阅。</p><button className="pw-link" onClick={()=>showFile("")}>返回文件目录</button></section>;
+    const recordBack=recordReturnHref(projectId,route);
+    const fromLedger=route.get("fromLedger")==="1";
+    const ledgerBack=new URLSearchParams({project:projectId,view:"projects"});
+    if(route.get("review")==="attribution")ledgerBack.set("review","attribution");
+    if(!current)return <section className="pw-panel"><p>文件不可用，或已无权查阅。</p><div className="pw-actions">{recordBack&&<a className="pw-link" href={recordBack}>返回业务记录</a>}<button className="pw-link" onClick={()=>showFile("")}>返回文件目录</button></div></section>;
     return <div>{actionError&&<p className="pw-status" role="alert">{actionError}</p>}{busy&&<p role="status">正在读取原件…</p>}
       <ReviewFile key={current.id+"-"+actorId} file={current} project={projectId} actor={actorId} internal={internal}
-        returnTask={route.get("fromTask")?"/workbench/?"+back:fromAsset?"/workbench/?"+assetBack:""} returnLabel={fromAsset?"返回资产调查":undefined}
+        returnTask={route.get("fromTask")?"/workbench/?"+back:fromAsset?"/workbench/?"+assetBack:recordBack?recordBack:fromLedger?"/workbench/?"+ledgerBack+"#ledger-review":""}
+        returnLabel={fromAsset?"返回资产调查":recordBack?"返回业务记录":fromLedger?"返回待核事项":undefined}
         sourceLocation={route.get("location")||""} sourceEtag={route.get("etag")||""}
         focusNote={focusNote} onExpired={onExpired} close={()=>showFile("",current.parentId||folderId)} download={()=>void transfer(current)}/></div>;
   }
@@ -382,6 +389,9 @@ export default function ManagedFiles({projectId,actorId,onExpired,onViewEvidence
     <div className="pw-spread pw-file-heading">
       <h2>项目文件</h2>
       <div className="pw-actions">
+        {internal&&listing&&!projectSearch&&listing.folderId===folderId&&<FolderProcessing key={[projectId,actorId,folderId].join("/")} projectId={projectId} actorId={actorId}
+        folderId={folderId} folderPath={(listing.breadcrumbs||[]).slice(1).map(folder=>folder.name).join(" / ")}
+        onExpired={onExpired}/>}
         <button type="button" className="pw-link" disabled={busy||loading} onClick={()=>void refresh()}>刷新目录</button>
         {onViewEvidence&&<button type="button" className="pw-link" onClick={onViewEvidence}>查看证据摘录</button>}
       </div>
@@ -451,13 +461,12 @@ export default function ManagedFiles({projectId,actorId,onExpired,onViewEvidence
                 <a key={task.id} className="pw-file-task-link" href={taskPage(projectId,{task:task.id})}>{task.current?"关联待办":"历史交件"} · {task.label}</a>)}
               {file.canAttachToTask&&taskIndex?.acceptsFile&&<a className="pw-file-task-link" href={taskPage(projectId,{file:file.id})}>提交到我的待办</a>}
             </span>
-            {listing.canManageVisibility?<label className="pw-file-readers">可见范围
-              <select aria-label={file.name+"的可见范围"} value={file.visibility} disabled={busy} onChange={e=>void transfer(file,e.target.value as Visibility)}>
+            {listing.canManageVisibility?<details className="pw-file-visibility"><summary aria-label={"调整 "+file.name+" 的可见范围"}>{readers[file.visibility]}</summary>
+              <label>可见范围<select aria-label={file.name+"的可见范围"} value={file.visibility} disabled={busy} onChange={e=>void transfer(file,e.target.value as Visibility)}>
                 <option value="internal">{readers.internal}</option>
                 {file.canReturnToSubmitter&&<option value="submission">{readers.submission}</option>}
                 <option value="shared">{readers.shared}</option>
-              </select>
-            </label>:<span className="pw-file-readers">可见范围<strong>{readers[file.visibility]}</strong></span>}
+              </select></label></details>:<span className="pw-file-readers">{readers[file.visibility]}</span>}
             <button type="button" className="pw-button" disabled={busy} aria-label={"下载 "+file.name} onClick={()=>void transfer(file)}><Download size={15}/>下载</button>
           </li>
         )}</ul>}

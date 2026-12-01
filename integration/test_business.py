@@ -221,10 +221,56 @@ class BusinessTest(unittest.TestCase):
             db.commit()
             b.init(db)
             b.init(db)
-            self.assertEqual(db.execute("SELECT value FROM biz_meta WHERE key='schema'").fetchone()[0], "4")
+            self.assertEqual(db.execute("SELECT value FROM biz_meta WHERE key='schema'").fetchone()[0], "5")
             rows = db.execute("SELECT type,amount,auctionAmount,version,clientVisible FROM biz_entries ORDER BY type")
             self.assertEqual([tuple(row) for row in rows],
                              [(kind, "123456789012345678.90", "", 7, 1) for kind in ("asset", "claim", "valuation")])
+
+    def test_legal_evidence_independent_fields_and_authorized_review(self):
+        pid, other = self.layout()
+        def create(kind, **data):
+            return self.call(LAWYER, "entries", "POST", projectId=pid, type=kind, **data)["entry"]
+        claim = create("claim", title="货款", amount="120", outstandingAmount="110",
+                       legalDetails={"interest":"12","confirmedAmount":"0","receipt":"R1"})
+        self.assertEqual(claim["legalDetails"], {"interest":"12.00","confirmedAmount":"0.00","receipt":"R1"})
+        self.denied(400, LAWYER, "entries", "POST", projectId=pid, type="claim", title="测试",
+                    legalDetails={"support":"其他类别字段"})
+        opinion = create("opinion", title="交付条件", notes="初稿", legalDetails={"counter":"尚缺签收单"})
+        fields = {"opinionId":opinion["id"],"submittedVersion":"1","submittedText":"客户端自行填写",
+                  "submitter":"自填身份"}
+        review = create("review", title="交付条件", status="待审查", legalDetails=fields)
+        contents = review["legalDetails"]
+        self.assertIn("初稿", contents["submittedText"])
+        self.assertIn("尚缺签收单", contents["submittedText"])
+        self.assertNotIn("自行填写", contents["submittedText"])
+        self.assertEqual(contents["submitter"], LAWYER["name"])
+        self.denied(409, LAWYER, "entries", "POST", projectId=pid, type="review", title="重复", legalDetails=fields)
+        self.denied(404, ADMIN, "entries", "POST", projectId=other, type="review", title="跨项目", legalDetails=fields)
+        self.call(LAWYER, "entries", "POST", projectId=pid, id=opinion["id"], version=1, notes="修订稿")
+        self.denied(409, LAWYER, "entries", "POST", projectId=pid,type="review",title="旧版",legalDetails=fields)
+        ref = dict(projectId=pid,id=review["id"],version=1)
+        self.denied(400, LAWYER, "entries", "POST", **ref, status="已复核")
+        self.denied(404, MANAGER, "entries", "POST", **ref, status="已复核")
+        self.denied(400, LAWYER, "entries", "POST", **ref, clientVisible=True)
+        self.denied(400, LAWYER, "entries", "POST", projectId=pid, type="claim",title="混入内部送审稿",
+                    legalDetails={"submittedText":"仅律师可见"})
+        result = self.call(ADMIN, "entries", "POST", **ref, status="需补充",legalDetails={**contents,
+            "decision":"补签收单","submittedText":"试图替换原文"})["entry"]
+        self.assertEqual(result["legalDetails"]["submittedText"],contents["submittedText"])
+        self.assertEqual(result["legalHistory"][0]["actorId"],ADMIN["id"])
+        self.assertEqual(result["legalHistory"][0]["decision"],"补签收单")
+        self.db.execute("CREATE TABLE ai_drafts (adopted TEXT,project TEXT,file TEXT)")
+        self.db.execute("INSERT INTO ai_drafts VALUES(?,?,?)",(opinion["id"],pid,"被撤回的原件"))
+        self.db.commit()
+        with patch("managed_space.can_reference",return_value=True):
+            self.denied(400,LAWYER,"entries","POST",projectId=pid,type="review",title="未经律师研判",
+                        legalDetails={**fields,"submittedVersion":"2"})
+        with patch("managed_space.can_reference",return_value=False):
+            self.assertNotIn(review["id"],[r["id"] for r in self.call(LAWYER,"entries",projectId=pid)["entries"]])
+            self.denied(404, LAWYER,"entries","POST",projectId=pid,id=review["id"],version=2,notes="伪造旧版本")
+        self.db.execute("DROP TABLE ai_drafts")
+        self.denied(409,LAWYER,"entries","POST",**ref,status="已复核")
+        self.assertFalse(self.call(CLIENT,"entries",projectId=pid)["entries"])
 
     def test_auction_amount_is_optional_positive_and_valuation_only(self):
         pid, _ = self.layout()

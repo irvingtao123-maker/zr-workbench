@@ -34,6 +34,12 @@ class ApiError(Exception):
         super().__init__(message)
 
 
+class CloudUnauthorized(ApiError):
+    """A 401 response from OpenCloud itself."""
+    def __init__(self):
+        super().__init__(401, "登录已失效")
+
+
 @lru_cache(maxsize=1)
 def tls_config():
     path = os.environ.get("CLOUD_CA_FILE")
@@ -92,8 +98,10 @@ class Cloud:
                 "Host": "localhost:19200", "Authorization": "Bearer " + self.token, **(headers or {}),
             })
             response = conn.getresponse()
-            if response.status in (401, 403, 404):
-                raise ApiError(response.status, "登录已失效" if response.status == 401 else "当前用户无法读取此文件")
+            if response.status == 401:
+                raise CloudUnauthorized()
+            if response.status in (403, 404):
+                raise ApiError(response.status, "当前用户无法读取此文件")
             if response.status in (409, 412):
                 raise ApiError(409, "原文版本已变化，请刷新记录")
             if response.status not in accepted:
@@ -201,8 +209,8 @@ def init_db():
         case_nodes.init(db)
         import project_journal
         project_journal.init(db)
-        import investigation, reconciliation, deliveries, model_permissions, asset_agent
-        for module in (investigation, reconciliation, deliveries, model_permissions, asset_agent):
+        import investigation, reconciliation, deliveries, model_permissions, asset_agent, folder_extraction
+        for module in (investigation, reconciliation, deliveries, model_permissions, asset_agent, folder_extraction):
             module.init(db)
         db.commit()
 
@@ -375,9 +383,10 @@ class Handler(BaseHTTPRequestHandler):
                    "space-sync": ("POST",), "space-failures": ("GET",), "project-space": ("GET",), "ai-adopt": ("POST",)}
         business_routes = {"session", "users", "projects", "members", "entries", "audit"}
         methods.update(managed_space.ROUTES)
+        methods["service-config"] = ("GET",)
         methods.update({"journal": ("GET", "POST"), "overview": ("GET", "POST")})
         methods["case-nodes"] = ("GET", "POST")
-        for route in ("investigation", "reconciliation", "deliveries", "model-permissions", "asset-agent"):
+        for route in ("investigation", "reconciliation", "deliveries", "model-permissions", "asset-agent", "folder-extraction"):
             methods[route] = ("GET","POST")
         if not url.path.startswith(API) or (operation not in business_routes and self.command not in methods.get(operation, ())):
             raise ApiError(404, "接口不存在")
@@ -403,10 +412,10 @@ class Handler(BaseHTTPRequestHandler):
                 if any(len(v) != 1 for v in params.values()):
                     raise ApiError(400, "查询参数重复")
                 data = {k: v[0] for k, v in params.items()}
-            if operation in {"investigation", "reconciliation", "deliveries", "model-permissions", "asset-agent"}:
-                import investigation, reconciliation, deliveries, model_permissions, asset_agent
+            if operation in {"investigation", "reconciliation", "deliveries", "model-permissions", "asset-agent", "folder-extraction"}:
+                import investigation, reconciliation, deliveries, model_permissions, asset_agent, folder_extraction
                 module = {"investigation":investigation, "reconciliation":reconciliation,
-                          "deliveries":deliveries, "model-permissions":model_permissions, "asset-agent":asset_agent}[operation]
+                          "deliveries":deliveries, "model-permissions":model_permissions, "asset-agent":asset_agent, "folder-extraction":folder_extraction}[operation]
                 result = module.dispatch(db, user, self.command, data)
             elif operation == "case-nodes":
                 import case_nodes
@@ -426,6 +435,12 @@ class Handler(BaseHTTPRequestHandler):
                 result = space_sync.dispatch(db,cloud,user,operation,self.command,data)
                 if self.command == "POST" and hasattr(self, "space_authorization"):
                     self.space_authorization(user, db)
+            elif operation == "service-config":
+                actor = business.session(db, user)
+                if actor["status"] != "active" or actor["role"] != "admin":
+                    raise ApiError(403, "需要系统管理员权限")
+                from analysis import service_configuration
+                result = service_configuration()
             elif operation == "ai-adopt":
                 result = ai_drafts.adopt(db,cloud,user,data)
             elif operation in business_routes:

@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, quote
 import business
 import managed_folders as folders
 import space_sync
-from server import ApiError, Cloud, key_values, same_version
+from server import ApiError, Cloud, CloudUnauthorized, key_values, same_version
 
 
 UPLOAD_LIMIT_MIB = 100
@@ -158,7 +158,7 @@ def configured_space():
 
 
 def service_cloud():
-    from gateway import managed_access
+    from gateway import TokenExchangeRejected, managed_access
     space_id = configured_space()
     service_user = os.environ.get("WORKBENCH_MANAGED_SERVICE_USER")
     folder_id = os.environ.get("WORKBENCH_MANAGED_ROOT")
@@ -169,10 +169,14 @@ def service_cloud():
         if (not space_sync._id(folder_id) or not valid_name(folder_name)
                 or not folder_id.startswith(space_id + "!") or not folder_id.split("!", 1)[1]):
             raise ApiError(503, "项目资料目录配置不完整")
-    try:
-        cloud = Cloud(managed_access())
+    stage = "access"
+    def verify(access):
+        nonlocal stage
+        cloud = Cloud(access)
+        stage = "identity"
         if cloud.identity()["id"] != service_user:
             raise ApiError(503, "工作台资料空间的授权账号不一致")
+        stage = "drives"
         drives = space_sync._drives(cloud)
         drive = drives.get(space_id)
         if not drive or drive["type"] != "project" or drive["rootId"] != space_id:
@@ -180,16 +184,31 @@ def service_cloud():
         if any(d["type"] == "project" and d["id"] != space_id for d in drives.values()):
             raise ApiError(503, "工作台服务账号已获其他项目空间权限，请核对授权")
         if folder_id:
+            stage = "bound-folder"
             folder = space_sync._dav(cloud, space_id, folder_name, 0)
             if not any(e["dir"] and e["self"] and e["id"] == folder_id and e["name"] == folder_name for e in folder):
                 raise ApiError(503, "项目资料目录已变更，请核对绑定")
-    except (ValueError, OSError, http.client.HTTPException):
+        return ProjectSpace(cloud, space_id, folder_id or drive["rootId"])
+
+    try:
+        access = managed_access()
+        try:
+            return verify(access)
+        except CloudUnauthorized:
+            logging.info("资料空间检查 stage=%s HTTP=401，尝试续期", stage)
+            stage = "renew-rejected-access"
+            return verify(managed_access(rejected=access))
+    except (ValueError, OSError, http.client.HTTPException) as exc:
+        if isinstance(exc, TokenExchangeRejected):
+            logging.warning("资料空间检查失败 stage=%s token_endpoint_http=%d", stage, exc.status)
+        else:
+            logging.warning("资料空间检查失败 stage=%s exception=%s", stage, type(exc).__name__)
         raise ApiError(503, "工作台资料空间的连接授权暂不可用") from None
     except (ApiError, business.BusinessError) as exc:
+        logging.warning("资料空间检查失败 stage=%s status=%d", stage, exc.status)
         if exc.status in (401, 403, 404):
             raise ApiError(503, "工作台资料空间的连接授权暂不可用") from None
         raise
-    return ProjectSpace(cloud, space_id, folder_id or drive["rootId"])
 
 
 def valid_name(name):
@@ -278,8 +297,8 @@ class ProjectSpace:
                 files.append(file)
         return folders, files
 
-    def _walk(self):
-        pending = [()]
+    def _walk(self, start=()):
+        pending = [start]
         visited = {self.root_id, self.space_id}
         while pending:
             crumbs = pending.pop()
@@ -297,8 +316,25 @@ class ProjectSpace:
                     visited.add(folder_id)
                     pending.append(child)
 
+    def subtree(self, folder):
+        """Resolve a folder ID and enumerate descendants, including nested uploads."""
+        start = self._folder(folder)[0] if folder != "root" else ()
+        crumbs = [{"id": "root", "name": "项目资料"}] + [dict(id=i,name=n) for i,n in start]
+        return crumbs, [item for _,_,files in self._walk(start) for item in files]
+
     def list_files(self):
         return [f for _,_,files in self._walk() for f in files]
+
+    def find_files(self, file_ids):
+        """Resolve a set of IDs under the project root in one traversal."""
+        remaining = set(file_ids)
+        for _, _, files in self._walk():
+            for item in files:
+                if item["id"] in remaining:
+                    remaining.remove(item["id"])
+                    yield item
+            if not remaining:
+                break
 
     def _folder(self, folder_id):
         if folder_id == "root":

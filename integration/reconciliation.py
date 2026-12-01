@@ -192,6 +192,22 @@ def _table(name,body,sheet):
         raise biz.BusinessError(413,"请选择含表头和 1 至 10000 笔明细、至多 200 列的工作表")
     return sheets,data[0][1],data[1:]
 
+def bank_columns(headers):
+    # Each proposed mapping must name one unambiguous column.
+    aliases = {
+        "date": ("日期", "交易日期", "记账日期"), "payer": ("付款账户", "付款方", "付款人", "转出账户"),
+        "payee": ("收款账户", "收款方", "收款人", "转入账户"), "amount": ("金额", "交易金额", "发生额"),
+        "reference": ("流水号", "交易流水号", "银行流水号", "交易编号"), "direction": ("收付口径", "收付方向", "收支类型"),
+        "currency": ("币种", "货币"), "credit": ("流入", "流入金额"), "debit": ("流出", "流出金额"),
+    }
+    proposed = {}
+    for field, labels in aliases.items():
+        indexes = [i for i, label in enumerate(headers) if label.strip() in (*labels, field)]
+        if len(indexes) == 1:
+            proposed[field] = indexes[0]
+    return proposed
+
+
 def _mapped(data,headers,rows):
     mapping=data.get("mapping")
     if not isinstance(mapping,dict) or set(mapping)-set(FIELDS):
@@ -280,6 +296,11 @@ def _decision(db,pid,data,rows,files):
     if action=="match" and (len(ids)<2 or all(r["transactionId"] for r in selected)):
         raise biz.BusinessError(400,"请选择待核凭证与另一份依据")
     primary=selected[0]
+    if action=="independent" and primary["reference"] and db.execute("""SELECT 1 FROM recon_rows
+            WHERE project=? AND observer=? AND reference=? AND payer=? AND payee=? AND currency=? AND minor=?
+            AND date=? AND direction=? AND transactionId IS NOT NULL LIMIT 1""",
+            (pid,*(primary[k] for k in ("observer","reference","payer","payee","currency","minor","date","direction")))).fetchone():
+        raise biz.BusinessError(409,"此流水已登记。核对相同流水号的凭证后可确认同笔。")
     for r in selected+group_rows:
         if any(primary[k]!=r[k] for k in ("currency","minor","payer","payee","direction","observer")):
             raise biz.BusinessError(409,"账户、币种、方向或金额冲突，不能认作同笔")
@@ -458,7 +479,7 @@ def dispatch(db,user,method,data):
         if fid and fid not in files: raise biz.BusinessError(404,"资料不可见")
         if action=="sample" and write:
             sheets,headers,bodyrows=tab
-            return {"sheets":sheets,"headers":headers,"samples":[v for _,v in bodyrows[:3]],"count":len(bodyrows)}
+            return {"sheets":sheets,"headers":headers,"mapping":bank_columns(headers),"samples":[v for _,v in bodyrows[:3]],"count":len(bodyrows)}
         if not write:
             return _page(data,pid,db,files,*_book(db,pid,files))
         key=_s(data,"requestId",100)

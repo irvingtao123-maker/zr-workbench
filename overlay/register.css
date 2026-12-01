@@ -45,3 +45,37 @@
 .jr-week-bars b{display:block;width:min(36px,65%);min-height:2px;background:#70968c}
 .jr-week-bars button[aria-pressed=true]{border-color:#8ba49d}
 .jr-week-bars button:hover b,.jr-week-bars button[aria-pressed=true] b{background:var(--pine)}
+
+.jr-page-tabs,.jr-cash-note,.jr-overdue{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
+.jr-page-tabs{border-bottom:1px solid var(--border);gap:22px}
+.jr-page-tabs button{background:none;border:0;border-bottom:2px solid transparent;padding:8px 0;color:var(--muted);font-size:15px}
+.jr-page-tabs button[aria-pressed=true]{border-color:var(--pine);color:var(--pine);font-weight:650}
+.jr-page-tabs span{margin-left:6px;font-size:12px}
+.jr-more{margin-top:10px}.jr-ledger>.jr-business{border-top:0;padding-top:0}
+.jr-record-table td:first-child{width:43%}.jr-record-link{border:0;background:none;padding:0;text-align:left;color:var(--ink);font-size:15px;font-weight:600;overflow-wrap:anywhere}
+.jr-record-link:hover,.jr-record-link:focus-visible{text-decoration:underline;color:var(--pine)}
+.jr-record-table td:first-child small{white-space:normal;overflow-wrap:anywhere;display:block;color:var(--muted)}
+.jr-record-table tr:focus-within,.jr-record-table tbody tr:hover{background:#f2f6f3}
+.jr-draft{font-size:13px;color:#7c551d;white-space:nowrap}
+.jr-cash-note{font-size:14px;margin-top:12px}.jr-cash-note small{color:var(--muted)}
+.jr-bank-summary{display:grid;gap:12px;padding-top:12px}
+.jr-inline-tabs.pw-queue-tabs{border:0;margin:0}
+.jr-overdue a{color:#943d2a}.jr-published{margin-top:16px;border-top:1px solid var(--border);padding-top:14px}
+.case-handoff{padding:10px 12px;border-left:2px solid var(--pine);background:#f2f6f3}.case-handoff p,.case-source-note p{white-space:pre-wrap}.case-handoff small{color:var(--muted)}
+@media(max-width:620px){
+  .jr-page-tabs{gap:5px 13px}.jr-page-tabs button{font-size:14px}
+  .jr-record-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .jr-record-table tbody{display:block}
+  .jr-record-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;padding:12px 6px;border-top:1px solid var(--border)}
+  .jr-record-table tbody td{width:auto;min-width:0;padding:0;border:0;white-space:normal}
+  .jr-record-table td:first-child{grid-column:1/-1;width:auto}
+  .jr-record-table td:nth-child(2),.jr-record-table td:nth-child(5){font-size:13px;color:var(--muted)}
+  .jr-record-table td:nth-child(3){justify-self:end}
+  .jr-record-table td:nth-child(4){grid-column:2;grid-row:3;font-weight:600}
+  .jr-record-table td:nth-child(4)::after{content:" 元";font-weight:400;font-size:12px}
+  .jr-record-table td:nth-child(5){grid-column:1;grid-row:3}
+  .jr-record-table td:nth-child(5)::before{content:"期限 ";}
+  .jr-record-table td[data-empty=true]{display:none}
+}
+
+.jr-payment-review{border-top:1px solid var(--border);padding-top:14px}.jr-payment-review form{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr))}.jr-payment-review label{display:grid;gap:5px}.jr-payment-review label:has(textarea),.jr-payment-review small,.jr-payment-review .pw-actions{grid-column:1/-1}.jr-payment-review small{color:var(--muted)}

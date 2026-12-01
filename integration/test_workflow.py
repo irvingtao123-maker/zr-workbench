@@ -15,6 +15,7 @@ import server
 import space_sync
 import workflow
 import managed_workflow
+from managed_space import ProjectSpace
 import model_permissions
 from test_business import ADMIN, CLIENT, LAWYER, MANAGER, OTHER
 from test_space_sync import FakeCloud, SID
@@ -252,6 +253,111 @@ class WorkflowTest(unittest.TestCase):
         self.cash_files({"voucher":("RC-001","80000.00","expense")},pid2)
         other, = self.drafts(ADMIN,projectId=pid2)
         self.assertEqual(other["cashDirection"],"expense")
+
+    def test_confirm_cash_requires_current_sources_and_books_one_economic_transaction(self):
+        self.cash_files({"voucher":("BR-01","96850.00","income"),"memo":("BR-01","96850.00",""),
+                         "distinct":("BR-02","96850.00","income"),"unkeyed":("","123.00","")})
+        def request_for(draft):
+            return {"id":draft["id"],"projectId":self.pid,"expectedActorId":ADMIN["id"],
+                    "cashConfirmation":dict(sourceRevision=draft["sourceRevision"],amount=draft["amount"],
+                                            transferRef=draft["transferRef"],cashDirection="income",note="按专户到账凭证核对")}
+        voucher, = self.drafts(ADMIN,type="flow",q="voucher")
+        req=request_for(voucher)
+        for changes in [{"sourceRevision":"old"},{"amount":"0"},{"transferRef":"WRONG"},{"note":""}]:
+            with self.assertRaises(business.BusinessError):
+                ai_drafts.adopt(self.db,self.cloud,ADMIN,{**req,"cashConfirmation":req["cashConfirmation"]|changes})
+        unkeyed, = self.drafts(ADMIN,type="flow",q="unkeyed")
+        with self.assertRaises(business.BusinessError):
+            ai_drafts.adopt(self.db,self.cloud,ADMIN,request_for(unkeyed))
+        with self.assertRaises(business.BusinessError):
+            ai_drafts.adopt(self.db,self.cloud,MANAGER,req)
+        req["cashConfirmation"].update(date="2026-09-25",fromParty="出租方代收账户",toParty="栖港二号专户")
+        first=ai_drafts.adopt(self.db,self.cloud,ADMIN,req)["entry"]
+        self.assertEqual((first["date"],first["fromParty"],first["toParty"]),("2026-09-25","出租方代收账户","栖港二号专户"))
+        self.assertEqual((first["status"],first["amount"]),("实收","96850.00"))
+        self.assertEqual(ai_drafts.adopt(self.db,self.cloud,ADMIN,req)["entry"]["id"],first["id"])
+        distinct, = self.drafts(ADMIN,type="flow",q="distinct")
+        second=ai_drafts.adopt(self.db,self.cloud,ADMIN,request_for(distinct))["entry"]
+        self.assertNotEqual(first["id"],second["id"])
+        other=request_for(unkeyed)
+        other["cashConfirmation"]["transferRef"]="BR-01"
+        with self.assertRaises(business.BusinessError) as inconsistent:
+            ai_drafts.adopt(self.db,self.cloud,ADMIN,other)
+        self.assertEqual(inconsistent.exception.status,409)
+        records=business.dispatch(self.db,ADMIN,"entries","GET",{})["entries"]
+        self.assertEqual(len(records),2)
+        merged=next(r for r in ai_drafts.with_evidence(self.db,self.cloud,ADMIN,{},records) if r["id"]==first["id"])
+        self.assertEqual({x["sourceFileId"] for x in merged["sources"]},{"voucher","memo"})
+
+    def test_confirm_missing_cash_fields_preserves_verification_for_flow_diagram(self):
+        self.cash_files({"remittance":("","96850.00","")})
+        draft, = self.drafts(ADMIN,type="flow")
+        self.assertTrue(draft["cashReviewReason"])
+        payload=dict(sourceRevision=draft["sourceRevision"],amount="96850.00",transferRef="BR-0925-01",
+                     date="2026-09-25",fromParty="甲账户",toParty="乙专户",cashDirection="income",note="已查银行到账凭证")
+        first=ai_drafts.adopt(self.db,self.cloud,ADMIN,dict(id=draft["id"],projectId=self.pid,expectedActorId=ADMIN["id"],cashConfirmation=payload))["entry"]
+        result,=ai_drafts.with_evidence(self.db,self.cloud,ADMIN,{},[first])
+        self.assertEqual((result["cashReviewReason"],result["status"],result["fromParty"],result["toParty"]),("","实收","甲账户","乙专户"))
+
+    def test_old_workbook_draft_recovers_only_from_current_exact_row_and_posts_idempotently(self):
+        import json
+        from asset_discovery import FORMAT
+        self.cash_files({"sheet":("", "", ""), "receipt":("R-11", "96000.00", "income")})
+        source = self.db.execute("SELECT * FROM ai_drafts WHERE file='sheet'").fetchone()
+        payload = json.loads(source["payload"])
+        loc="专户 · 第 3 行"
+        quote="2026-11-01 | A | B | 96000 | R-11 | 实收 | CNY | 租金到账"
+        payload.update(quote=quote, location=loc)
+        payload["entry"].update(source="收支.xlsx · "+loc,date="2026-11-01")
+        fact=dict(kind="income", quote="96000", location="专户!D3", date="2026-11-01", subject="A",
+                  target="B", reference="R-11", amount="96000.00", currency="CNY")
+        with self.db:
+            self.db.execute("UPDATE ai_drafts SET payload=? WHERE id=?", (json.dumps(payload),source["id"]))
+            self.db.execute("""INSERT INTO discovery_versions(project,fileId,etag,format,state,payload)
+                            VALUES (?,?,?,?,'ready',?)""", (self.pid,"sheet",source["etag"],FORMAT,json.dumps({"table":True,"facts":[fact]})))
+        initial=self.db.total_changes
+        draft, = self.drafts(ADMIN,type="flow")
+        self.assertEqual((draft["id"],draft["transferRef"],draft["toParty"],draft["date"]),(source["id"],"R-11","B","2026-11-01"))
+        self.assertEqual({s["sourceFileId"] for s in draft["sources"]},{"receipt","sheet"})
+        self.assertEqual(self.db.total_changes,initial)
+        request=dict(id=draft["id"],projectId=self.pid,expectedActorId=ADMIN["id"],
+                     cashConfirmation=dict(sourceRevision=draft["sourceRevision"],amount="96000",transferRef="R-11",
+                                           cashDirection="income",note="银行行号与回单已核对"))
+        with self.db:
+            self.db.execute("UPDATE discovery_versions SET payload=? WHERE fileId='sheet'",
+                            (json.dumps({"table":True,"facts":[dict(fact,location="专户!D4")]}),))
+        self.assertEqual(len(self.drafts(ADMIN,type="flow")),2)
+        with self.assertRaises(business.BusinessError):
+            ai_drafts.adopt(self.db,self.cloud,ADMIN,request)
+        with self.db:
+            self.db.execute("UPDATE discovery_versions SET payload=? WHERE fileId='sheet'",
+                            (json.dumps({"table":True,"facts":[fact]}),))
+        first=ai_drafts.adopt(self.db,self.cloud,ADMIN,request)["entry"]
+        self.assertEqual(ai_drafts.adopt(self.db,self.cloud,ADMIN,request)["entry"]["id"],first["id"])
+        self.assertEqual(first["amount"],"96000.00")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM ai_drafts WHERE adopted=? AND transferRef='R-11'",(first["id"],)).fetchone()[0],2)
+        self.assertEqual(self.drafts(ADMIN,type="flow"),[])
+
+    def test_ledger_scans_project_once_and_checks_live_file_access(self):
+        files = ("readable", "revoked", "replaced", "missing")
+        self.cash_files({fid: ("", "10.00", "income") for fid in files})
+        space = ProjectSpace(self.cloud, SID, SID)
+        listing = [{"id": fid, "etag": '"v2"' if fid == "replaced" else '"v1"'} for fid in files[:-1]]
+        def check(meta):
+            if meta["id"] == "revoked":
+                raise server.ApiError(403, "不可读")
+            return meta
+        with patch.object(managed_workflow, "project_cloud", return_value=space) as connect, \
+             patch.object(space, "_walk", return_value=[((), [], listing)]) as walk, \
+             patch.object(space, "check_listed", side_effect=check) as probe:
+            result = self.drafts(ADMIN)
+            self.assertEqual([r["sourceFileId"] for r in result], ["readable"])
+            connect.assert_called_once()
+            walk.assert_called_once()
+            self.assertCountEqual([call.args[0]["id"] for call in probe.call_args_list], files[:-1])
+            probe.side_effect = server.ApiError(403, "不可读")
+            self.assertEqual(self.drafts(ADMIN), [])
+            self.assertEqual(walk.call_count, 2)
 
     def test_concurrent_adoption_and_later_evidence_cannot_duplicate_cash(self):
         self.cash_files({"one":("RE-110","5678.00","income"),"two":("RE-110","5678.00","")})

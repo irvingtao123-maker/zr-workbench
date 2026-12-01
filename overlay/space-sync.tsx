@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { processingMessage } from "./processing-message";
 
 type Draft = {projectId:string; type:string};
 type Space = {id:string; name:string; type:"project"|"personal"};
@@ -16,8 +17,8 @@ type Props = {
 const states:Record<string,string> = {
   queued:"等待扫描",scanning:"正在扫描",processing:"正在处理",idle:"等待文件变更",error:"同步出错",revoked:"授权失效",paused:"已暂停"
 };
-const consent="使用 OpenAI 分析时，该空间及其子目录中受支持文件的正文将发送至 OpenAI，用于提取业务草稿。";
-const errorMessage=(e:unknown)=>e instanceof Error?e.message:"读取失败，请重试。";
+const consent="此空间及子目录中受支持文件的正文将发送至外部服务，用于提取待核业务事项。";
+const errorMessage=(e:unknown)=>e instanceof Error?processingMessage(e.message):"读取失败，请重试。";
 
 export default function SpaceSync({projectId,drafts,labels,request,onRefresh,onView}:Props){
   const counts=new Map<string,number>();
@@ -51,7 +52,7 @@ function FailedFiles({binding,request}:{binding:Binding;request:Request}){
   return <div className="pw-failure-files">
     <button type="button" className="pw-link" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?"收起失败明细":"查看失败明细"}</button>
     {open&&(error?<p role="alert">{error}</p>:files===null?<p role="status">正在核对云盘原件…</p>:<>
-      {files.length>0?<ul className="pw-list">{files.map(file=><li key={file.path}><strong>{binding.name} / {file.path}</strong><p>{file.reason}</p></li>)}</ul>:<p>当前没有可核对的失败文件。请检查目录权限，或重新扫描空间。</p>}
+      {files.length>0?<ul className="pw-list">{files.map(file=><li key={file.path}><strong>{binding.name} / {file.path}</strong><p>{processingMessage(file.reason)}</p></li>)}</ul>:<p>当前没有可核对的失败文件。请检查目录权限，或重新扫描空间。</p>}
       {binding.counts.failed>8&&<small>本次最多核对 8 份失败文件。</small>}
     </>)}
   </div>;
@@ -117,21 +118,21 @@ function Bindings({projectId,request}:{projectId:string;request:Request}){
       <div className="pw-spread"><strong>{b.name||b.spaceId}</strong><span className="pw-tag">{states[b.state]||b.state}</span></div>
       <div className="pw-file-counts"><span><b>{b.counts.done}</b> 已处理</span><span><b>{b.counts.pending}</b> 待处理</span><span data-warning={b.counts.failed>0}><b>{b.counts.failed}</b> 失败</span><span><b>{b.counts.skipped}</b> 已跳过</span></div>
       {b.lastScanAt&&<p className="pw-hint">上次扫描　<time dateTime={b.lastScanAt}>{new Date(b.lastScanAt).toLocaleString("zh-CN",{hour12:false})}</time></p>}
-      {!!b.issues?.length&&<ul className="pw-issue-counts">{b.issues.map(issue=><li key={issue.reason}>{issue.reason}（{issue.count} 份）</li>)}</ul>}
+      {!!b.issues?.length&&<ul className="pw-issue-counts">{b.issues.map(issue=><li key={issue.reason}>{processingMessage(issue.reason)}（{issue.count} 份）</li>)}</ul>}
       {b.counts.failed>0&&<FailedFiles binding={b} request={request}/>}
-      {b.error&&<p className="pw-status" role="alert">{b.error}</p>}
+      {b.error&&<p className="pw-status" role="alert">{processingMessage(b.error)}</p>}
       <div className="pw-actions">
         <button type="button" className="pw-button" disabled={busy||!b.enabled} onClick={()=>void change("space-sync",{id:b.id,retry:false})}>立即同步</button>
         {(b.counts.failed>0||b.state==="error"||b.state==="revoked")&&<button type="button" className="pw-button" disabled={busy||!b.enabled} onClick={()=>void change("space-sync",{id:b.id,retry:true})}>重试失败文件</button>}
       </div>
       <details className="pw-file-settings"><summary>同步设置</summary>
-        <p>后台同步{b.enabled?"已启用":"已暂停"}，OpenAI 分析{b.useModel?"已启用":"已关闭"}。启用同步后，关闭浏览器仍会处理新增或更新的文件。</p>
+        <p>后台同步{b.enabled?"已启用":"已暂停"}，业务事项提取{b.useModel?"已启用":"已关闭"}。启用同步后，关闭浏览器仍会处理新增或更新的文件。</p>
         <div className="pw-actions">
           <button type="button" className="pw-button" disabled={busy} onClick={()=>void change("space-bindings",{id:b.id,enabled:!b.enabled})}>{b.enabled?"暂停同步":"恢复同步"}</button>
           <button type="button" className="pw-button" disabled={busy} onClick={()=>{
             if(!b.useModel&&!window.confirm("对「"+b.name+"」启用分析？"+consent))return;
             void change("space-bindings",{id:b.id,useModel:!b.useModel});
-          }}>{b.useModel?"关闭 OpenAI 分析":"启用 OpenAI 分析"}</button>
+          }}>{b.useModel?"关闭业务提取":"启用业务提取"}</button>
         </div>
         <EntitySetting key={b.id+"-"+(b.accountingEntity||"")} value={b.accountingEntity||""} busy={busy} onSave={value=>change("space-bindings",{id:b.id,accountingEntity:value})}/>
       </details>

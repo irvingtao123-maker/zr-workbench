@@ -44,7 +44,7 @@ DIRECTION = {"实收":"income","收入":"income","流入":"income","实付":"exp
 AMOUNT_KINDS = [
     ("claim","待核余额",r"待核(?:实)?余额|待确认余额"),
     ("valuation","账面价值",r"账面(?:价值|净值)"), ("valuation","评估值",r"评估(?:价(?:格)?|值|价值)|估值"),
-    ("disposal","起拍价",r"起拍价(?:格)?"), ("disposal","成交价",r"成交价(?:格)?|成交金额"),
+    ("disposal","挂牌价",r"挂牌价(?:格)?"), ("disposal","起拍价",r"起拍价(?:格)?"), ("disposal","成交价",r"成交价(?:格)?|成交金额"),
     ("disposal","处置回款",r"处置回款|处置价款已收"), ("contract","合同拟投",r"约定(?:拟)?投|拟(?:向|投)|认购金额|约定投资"),
 ]
 KIND_RX = [(kind,label,re.compile(expr)) for kind,label,expr in AMOUNT_KINDS]

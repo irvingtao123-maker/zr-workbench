@@ -91,6 +91,7 @@ function TaskDetail({t,board,files,canUpload,filesError,projectId,actorId,presel
   const [note,setNote]=useState(""),[person,setPerson]=useState(""),[mode,setMode]=useState<""|"return"|"handoff">("");
   const uploaded=useRef<Source|null>(null);
   const input=useRef<HTMLInputElement>(null);
+  const [handoff,setHandoff]=useState("");
   const picked=files.find(f=>f.id===fileId);
   async function submit(e:FormEvent){
     e.preventDefault();
@@ -125,12 +126,14 @@ function TaskDetail({t,board,files,canUpload,filesError,projectId,actorId,presel
   }
   const returned=t.state==="returned"?[...t.events].reverse().find(e=>e.action==="return"):null;
   const source=t.sourceNote;
+  const lastHandoff=[...t.events].reverse().find(e=>e.action==="reassign");
   return <div className="case-task-detail">
+    {lastHandoff&&<section className="case-handoff"><h4>最近交接</h4><p>{lastHandoff.note}</p><small>{lastHandoff.actorName} · {stamp(lastHandoff.at)}</small></section>}
     {t.investigationEdge&&<a className="pw-link" href={"/workbench/?"+new URLSearchParams({view:"investigation",project:projectId,edge:t.investigationEdge})}>回到调查断点</a>}
     {source&&<section className="case-source-note"><h4>来源备注</h4><p>{source.note}</p>
       <small>截止依据 · {t.dueBasis||"未记录"}</small>
       <small>{source.actorName} · {stamp(source.at)}{source.location&&" · "+source.location}</small>
-      <a className="pw-link" href={"/workbench/?"+new URLSearchParams({view:"project-files",project:projectId,file:source.fileId,note:source.id,fromTask:t.id,...back})}>
+      <a className="pw-link" href={"/workbench/?"+new URLSearchParams({view:"project-files",project:projectId,file:source.fileId,note:source.id,etag:source.etag,location:source.location,fromTask:t.id,...back})}>
         <FileText size={15}/>{source.name}</a>
       {source.etag!==source.currentEtag&&<small className="case-late">原件已更新，备注针对先前版本。</small>}
     </section>}
@@ -157,9 +160,10 @@ function TaskDetail({t,board,files,canUpload,filesError,projectId,actorId,presel
     </div>
     {mode==="return"&&t.canReview&&<form onSubmit={e=>{e.preventDefault();if(note.trim())void actOn("return",{note:note.trim()},"已退回，等待补正");}}>
       <label>补正要求<textarea value={note} required maxLength={2000} onChange={e=>setNote(e.target.value)}/></label><button className="pw-button" disabled={busy||!note.trim()}>确认退回</button></form>}
-    {mode==="handoff"&&board.canManage&&<form onSubmit={e=>{e.preventDefault();if(person)void actOn("reassign",{assigneeId:person},"已移交经办");}}>
+    {mode==="handoff"&&board.canManage&&<form onSubmit={e=>{e.preventDefault();if(person)void actOn("reassign",{assigneeId:person,note:handoff.trim()},"已移交经办");}}>
       <label>新经办人<select value={person} required onChange={e=>setPerson(e.target.value)}><option value="">选择项目成员</option>
         {board.assignees.filter(p=>p.id!==t.assigneeId&&(!source||p.role!=="client")).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        <label>交接说明（新经办人可见）<textarea value={handoff} onChange={e=>setHandoff(e.target.value)} maxLength={1800} placeholder="剩余事项、已核材料及下一步"/></label>
         {t.state==="submitted"&&<small>移交后由新经办人重新提交。</small>}<button className="pw-button" disabled={busy||!person}>确认移交</button></form>}
     {!!t.events.length&&<details className="case-event-log" open><summary>办理记录 · {t.events.length} 条</summary><ol className="case-history">
       {[...t.events].sort((a,b)=>b.at.localeCompare(a.at)).map((e,i)=><li key={e.at+i}><strong>{actions[e.action]||"办理记录"}</strong>
@@ -170,7 +174,7 @@ function TaskDetail({t,board,files,canUpload,filesError,projectId,actorId,presel
   </div>;
 }
 
-export default function FollowupBoard({projectId,actorId,client,lawyer=false,onExpired}:{projectId:string;actorId:string;client:boolean;lawyer?:boolean;onExpired:()=>void}){
+export default function FollowupBoard({projectId,actorId,client,lawyer=false,lead=false,onExpired}:{projectId:string;actorId:string;client:boolean;lawyer?:boolean;lead?:boolean;onExpired:()=>void}){
   const [board,setBoard]=useState<Board|null>(null),[files,setFiles]=useState<ScopeFile[]>([]);
   const [canUpload,setCanUpload]=useState(false),[filesError,setFilesError]=useState("");
   const [error,setError]=useState(""),[notice,setNotice]=useState(""),[busy,setBusy]=useState(false);
@@ -178,6 +182,7 @@ export default function FollowupBoard({projectId,actorId,client,lawyer=false,onE
   const [filter,setFilter]=useState<"all"|"mine"|"review">("all");
   const [who,setWho]=useState("");
   const [selectedNode,setSelectedNode]=useState(""),[stateFilter,setStateFilter]=useState(""),[dueFilter,setDueFilter]=useState("");
+  const chooseDefault=useRef(false);
   const refreshController=useRef<AbortController|null>(null), actionController=useRef<AbortController|null>(null);
   const refresh=useCallback(async()=>{
     refreshController.current?.abort();
@@ -188,6 +193,10 @@ export default function FollowupBoard({projectId,actorId,client,lawyer=false,onE
       if(c.signal.aborted)return;
       if(data.actorId!==actorId){onExpired();return;}
       setBoard(data);
+      if(chooseDefault.current){
+        chooseDefault.current=false;
+        if(data.canManage&&data.nodes.some(n=>n.tasks.some(t=>t.canReview)))setFilter("review");
+      }
       if(!data.canManage)setCreate(false);
       if(data.nodes.some(n=>n.tasks.some(t=>t.canSubmit&&t.kind==="file"))){
         try{
@@ -211,6 +220,7 @@ export default function FollowupBoard({projectId,actorId,client,lawyer=false,onE
     const route=()=>{
       const q=new URLSearchParams(window.location.search);
       const task=q.get("task")||"",file=q.get("file")||"",scope=q.get("scope");
+      chooseDefault.current=lead&&!task&&!file&&!scope&&!q.get("node")&&!q.get("due")&&!q.get("state")&&!q.get("assignee");
       setExpanded(task);setIncoming(file);setWho(file?"":q.get("assignee")||"");
       setSelectedNode(file?"":q.get("node")||"");
       setDueFilter(file?"":q.get("due")||"");setStateFilter(file?"":q.get("state")||"");
@@ -222,7 +232,7 @@ export default function FollowupBoard({projectId,actorId,client,lawyer=false,onE
     window.addEventListener("popstate",route);window.addEventListener("focus",foreground);
     const timer=window.setInterval(foreground,30000);
     return ()=>{refreshController.current?.abort();actionController.current?.abort();window.clearInterval(timer);window.removeEventListener("popstate",route);window.removeEventListener("focus",foreground);};
-  },[refresh,lawyer]);
+  },[refresh,lawyer,lead]);
   const focusOnce=useRef("");
   useEffect(()=>{
     if(!board)return;
@@ -261,7 +271,7 @@ export default function FollowupBoard({projectId,actorId,client,lawyer=false,onE
     &&(!who||t.assigneeId===who)&&(!stateFilter||t.state===stateFilter)
     &&(!dueFilter||(!!t.dueDate&&t.state!=="done"&&(dueFilter==="overdue"?t.dueDate<due:t.dueDate>=due&&t.dueDate<=endOfPeriod)));
   const groups=board?.nodes.filter(n=>!selectedNode||selectedNode===n.id)||[];
-  const rows=groups.flatMap(node=>node.tasks.filter(visible).map(task=>({node,task})));
+  const rows=groups.flatMap(node=>node.tasks.filter(visible).map(task=>({node,task}))).sort((a,b)=>(a.task.dueDate||"9999").localeCompare(b.task.dueDate||"9999")||a.task.title.localeCompare(b.task.title,"zh-CN"));
   const current=rows.find(r=>r.task.id===expanded);
   const currentNode=current?.node||board?.nodes.find(n=>n.id===selectedNode);
   function focusTask(id:string){

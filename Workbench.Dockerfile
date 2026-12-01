@@ -9,9 +9,11 @@ COPY workbench/next.config.mjs workbench/tsconfig.json ./
 COPY workbench/layout.tsx ./app/layout.tsx
 COPY overlay/product-workbench.tsx ./app/page.tsx
 COPY overlay/project-context.ts ./app/
+COPY overlay/processing-message.ts overlay/folder-processing.tsx overlay/folder-processing.css ./app/
 COPY overlay/product-admin.tsx ./app/admin/page.tsx
 COPY overlay/managed-files.tsx overlay/space-sync.tsx overlay/product.css overlay/admin.css overlay/files.css overlay/cloud-evidence.tsx ./app/
 COPY overlay/followup-board.tsx overlay/followup.css overlay/my-project-tasks.tsx ./app/
+COPY overlay/legal-register* ./app/
 COPY overlay/project-register.tsx overlay/register.css overlay/review-file.tsx overlay/asset-*.tsx overlay/asset-*.ts overlay/asset-*.css ./app/
 COPY overlay/asset-chart/ ./app/asset-chart/
 COPY overlay/review-page.tsx overlay/investigation* overlay/reconciliation* overlay/report-desk.* overlay/model-permission.tsx ./app/

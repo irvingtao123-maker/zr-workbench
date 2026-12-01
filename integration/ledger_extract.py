@@ -562,41 +562,51 @@ def _reconcile_claims(rows, principals, balances, name):
             rows.remove(row)
 
 
-def _fill_bank_columns(rows, segments, name, body):
-    """Corroborate model-selected bank rows against their actual workbook cells and declared currency."""
+def _fill_bank_columns(rows, segments, name, body, *, training=False):
+    """Read typed bank cells even if the model omitted a transaction row."""
     from business import BusinessError
-    from reconciliation import _table
-    headings=("日期","付款账户","收款账户","金额","流水号","收付口径","币种")
-    by_sheet={}
+    from reconciliation import _table, bank_columns
+    required = ("date", "payer", "payee", "amount", "reference", "direction", "currency")
+    sheets = {}
+    for location in segments:
+        position = re.fullmatch(r"(.+) · 第 (\d+) 行", location)
+        if position:
+            sheets.setdefault(position[1], {})[int(position[2])] = location
+    by_location = {}
     for row in rows:
-        position=re.fullmatch(r"(.+) · 第 (\d+) 行",row["location"])
-        if row["entry"]["type"]=="flow" and position:
-            by_sheet.setdefault(position[1],{}).setdefault(int(position[2]),[]).append(row)
-    for sheet,chosen in by_sheet.items():
+        if row["entry"]["type"] == "flow":
+            by_location.setdefault(row["location"], []).append(row)
+    for sheet, locations in sheets.items():
         try:
-            _,headers,table=_table(name,body,sheet)
+            _, headers, table = _table(name, body, sheet)
         except BusinessError:
             continue
-        if any(headers.count(h)!=1 for h in headings):
+        mapping = bank_columns(headers)
+        if any(field not in mapping for field in required):
             continue
-        columns=[headers.index(h) for h in headings]
-        for position,cells in table:
-            number=int(position.rsplit("!A",1)[1])
-            if number not in chosen or max(columns)>=len(cells):
+        for position, cells in table:
+            location = locations.get(int(position.rsplit("!A", 1)[1]))
+            if not location or max(mapping[k] for k in required) >= len(cells):
                 continue
-            when,payer,payee,value,reference,direction,currency=(cells[i].strip() for i in columns)
-            if (currency not in ("CNY","人民币") or direction not in ("实收","实付")
-                    or not re.fullmatch(r"[0-9]{1,14}(?:\.[0-9]{1,2})?",value) or Decimal(value)<=0
-                    or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",reference) or not payer or not payee):
+            when, payer, payee, value, reference, direction, currency = (cells[mapping[k]].strip() for k in required)
+            quote = segments[location]
+            remarks = " ".join(cells[i] for i, h in enumerate(headers) if i < len(cells) and h.strip() in ("交易摘要","摘要","附言","备注","交易状态"))
+            if (not training and DEMO_ROW.search(quote)) or UNCONFIRMED.search(remarks):
                 continue
-            for row in chosen[number]:
-                location=row["location"]
-                quote=segments[location]
-                if not all(raw in quote for raw in (when,payer,payee,value,reference,direction,currency)):
-                    continue
-                for field,fact in (("date",_date(when,quote,"date")),("fromParty",payer),("toParty",payee),
-                                   ("amount",f"{Decimal(value):.2f}"),("transferRef",reference.upper()),
-                                   ("cashDirection","income" if direction=="实收" else "expense")):
+            day = _date(when, quote, "date")
+            if (not day or currency not in ("CNY", "人民币") or direction not in ("实收", "实付")
+                    or not re.fullmatch(r"[0-9]{1,14}(?:\.[0-9]{1,2})?", value) or Decimal(value) <= 0
+                    or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", reference) or not payer or not payee
+                    or not all(raw in quote for raw in (when,payer,payee,value,reference,direction,currency))):
+                continue
+            hits = by_location.get(location)
+            if not hits:
+                record = _source_row(rows, location, quote, "flow", name)
+                record["entry"]["title"] = f"{direction} · {reference}"
+                hits = [record]
+            for row in hits:
+                for field, fact in (("date",day),("fromParty",payer),("toParty",payee),("amount",f"{Decimal(value):.2f}"),
+                                    ("transferRef",reference.upper()),("cashDirection","income" if direction=="实收" else "expense")):
                     _remember(row,field,fact,quote,location)
 
 
@@ -640,7 +650,7 @@ def extract_ledger_drafts(name: str, body: bytes, *, training: bool = False, acc
                     rows.append(row)
     rows = _complete_document(rows, segments, name, accounting_entity, training)
     if name.lower().endswith(".xlsx"):
-        _fill_bank_columns(rows,segments,name,body)
+        _fill_bank_columns(rows,segments,name,body,training=training)
     if dropped and not rows:
         raise AnalysisError("候选草稿未能通过原文核验，请复查文件或按章节拆分后重试。",502)
     if example_skipped:

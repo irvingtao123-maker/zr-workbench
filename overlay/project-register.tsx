@@ -123,7 +123,7 @@ function TimeForm({log,tasks,initialTask,initialTeam,onClose,save}:{log?:Log;tas
 type Slot = {key:string; project:string; title:string; due:string; status:string; source?:string; open:()=>void};
 const terminal = new Set(["已完成","已办结","已关闭","已结束","已撤销","已取消","办结"]);
 export function OperationsOverview<E extends CalendarEntry>({projects,projectId,actorId,client,today,entries,request,inspect}:
-  {projects:Project[];projectId:string;actorId:string;client:boolean;today:string;entries:E[];request:Request;inspect:(entry:E)=>void}){
+  {projects:Project[];projectId:string;actorId:string;client:boolean;today:string;entries:E[]|null;request:Request;inspect:(entry:E)=>void}){
   const [edit,setEdit]=useState<{project:Project;value:Stage}|null>(null);
   const [choice,setChoice]=useState("period");
   const [date,setDate]=useState("");
@@ -137,9 +137,9 @@ export function OperationsOverview<E extends CalendarEntry>({projects,projectId,
     const item={key:task.id,project:s.project,title:task.title,due:task.dueDate,status:task.state,source:task.origin&&task.originNote?"/workbench/?"+new URLSearchParams({view:"project-files",project:s.project,file:task.origin,note:task.originNote,fromTask:task.id}):undefined,open:()=>location.assign(taskHref(s.project,task.id))};
     allTasks.push(item);if(task.state!=="done")calendar.push(item);
   }));
-  entries.filter(e=>validIds.has(e.projectId)&&e.dueDate&&(e.type==="event"||e.type==="followup")&&!terminal.has(e.status)).forEach(e=>
+  entries?.filter(e=>validIds.has(e.projectId)&&e.dueDate&&(e.type==="event"||e.type==="followup")&&!terminal.has(e.status)).forEach(e=>
     calendar.push({key:e.id,project:e.projectId,title:e.title,due:e.dueDate,status:e.status,open:()=>inspect(e)}));
-  const overdue=calendar.filter(t=>t.due<today);
+  const overdue=calendar.filter(t=>t.due&&t.due<today);
   const due=calendar.filter(t=>t.due>=today&&t.due<=dates[13]);
   const selected=choice==="period"?due.filter(t=>!date||t.due===date):choice==="overdue"?overdue:allTasks.filter(t=>t.status===choice);
   const list=selected.slice().sort((a,b)=>a.due.localeCompare(b.due)||a.title.localeCompare(b.title,"zh-CN"));
@@ -156,6 +156,7 @@ export function OperationsOverview<E extends CalendarEntry>({projects,projectId,
             <button type="button" onClick={()=>setEdit({project:p,value:st})}><i aria-hidden="true"/><strong>{st.stage}</strong><span>{st.status}</span>{st.day&&<small>{st.day}</small>}</button></li>)}</ol>:<p className="jr-empty">暂无已发布的里程碑。</p>}</div>;
         })}</div>:<p className="jr-empty">当前范围暂无在办项目。</p>}</div>
       <div className="pw-panel ops-schedule"><div className="pw-spread"><h2>办事日历</h2><span className="pw-hint">{today} 起 · 14 天</span></div>
+        {entries===null?<p className="jr-empty">台账载入后显示到期事项。</p>:<>
         <div className="jr-calendar" aria-label="未来十四天的期限">{dates.map(d=>{
           const count=due.filter(t=>t.due===d).length;
           return <button key={d} className={count?"has-due":""} aria-label={d+"，"+count+"项"} aria-pressed={choice==="period"&&date===d} onClick={()=>pick("period",d)}>
@@ -165,6 +166,7 @@ export function OperationsOverview<E extends CalendarEntry>({projects,projectId,
           {Object.entries(taskStates).map(([status,label])=><button key={status} aria-pressed={choice===status} onClick={()=>pick(status)}>{label} {allTasks.filter(t=>t.status===status).length}</button>)}</div>
         {list.length?<ul className="ops-due">{(expanded?list:list.slice(0,6)).map(t=><li key={t.project+t.key}><button onClick={t.open}><time>{t.due}</time><strong>{t.title}</strong><span>{!projectId&&projectName(t.project)+" · "}{taskStates[t.status]||t.status}</span></button>{t.source&&<a className="pw-link" href={t.source}>对应原件</a>}</li>)}</ul>:<p className="jr-empty">{date&&choice==="period"?date+" 无到期事项。":"当前筛选下暂无事项。"}</p>}
         {list.length>6&&<button className="pw-link" onClick={()=>setExpanded(!expanded)}>{expanded?"收起":"全部 "+list.length+" 项"}</button>}
+        </>}
       </div>
     </>}
     {edit&&<MilestoneForm stage={edit.value} project={edit.project} editable={!client&&!edit.project.archived&&["editor","manager"].includes(edit.project.access)} onClose={()=>setEdit(null)} save={async(fields)=>{

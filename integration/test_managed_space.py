@@ -1,18 +1,36 @@
 import io
+import multiprocessing
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import business
 import gateway
 import managed_space as managed
 import server
 import space_sync
+
+
+def _rotate_test_grant(folder, barrier):
+    # Each child has its own gateway module and an independent in-memory session.
+    provider = Path(folder, "provider")
+    def issue(params):
+        token = int(params["refresh_token"])
+        time.sleep(0.04)
+        if str(token) != provider.read_text():
+            raise ValueError("consumed synthetic grant")
+        provider.write_text(str(token + 1))
+        return {"access_token": "ok", "refresh_token": str(token + 1)}
+    with patch.object(gateway, "grant_dir", Path(folder)), patch.object(gateway, "tokens", side_effect=issue):
+        barrier.wait(10)
+        gateway.managed_access()
 
 
 class ManagedAPITest(unittest.TestCase):
@@ -600,3 +618,126 @@ class ConnectorTest(unittest.TestCase):
             self.assertEqual(gateway.managed_access(), "a2")
             refresh.assert_called_with({"grant_type": "refresh_token", "refresh_token": "r1"})
             self.assertEqual(list(Path(folder).iterdir()), [path])
+
+    def test_cloud_401_rechecks_full_binding_once_with_refreshed_access(self):
+        drive = dict(type="project", id="drive", rootId="drive")
+        folder = dict(self.root, name="folder", id="drive!folder")
+        env = dict(WORKBENCH_MANAGED_PROJECT="P", WORKBENCH_MANAGED_SPACE="drive",
+                   WORKBENCH_MANAGED_SERVICE_USER="svc", WORKBENCH_MANAGED_ROOT=folder["id"],
+                   WORKBENCH_MANAGED_FOLDER_NAME=folder["name"])
+        for result in ("success", "second 401", "wrong identity", "extra space", "changed folder"):
+            first, second = Mock(), Mock()
+            first.identity.return_value = {"id":"svc"}
+            second.identity.return_value = {"id":"other" if result == "wrong identity" else "svc"}
+            drives = {"drive":drive}
+            if result == "extra space":
+                drives["other"] = dict(drive, id="other")
+            elif result == "second 401":
+                second.identity.side_effect = server.CloudUnauthorized()
+            with self.subTest(result=result), patch.dict(os.environ, env), \
+                 patch.object(gateway, "managed_access", side_effect=["old","new"]) as access, \
+                 patch.object(managed, "Cloud", side_effect=[first, second]), \
+                 patch.object(space_sync, "_drives", side_effect=[server.CloudUnauthorized(), drives]), \
+                 patch.object(space_sync, "_dav", return_value=[] if result=="changed folder" else [folder]) as dav:
+                if result == "success":
+                    self.assertEqual(managed.service_cloud().root_id, folder["id"])
+                    dav.assert_called_once_with(second, "drive", "folder", 0)
+                else:
+                    with self.assertRaises(server.ApiError) as denied:
+                        managed.service_cloud()
+                    self.assertEqual(denied.exception.status, 503)
+                second.identity.assert_called_once_with()
+                self.assertEqual(access.call_args_list, [call(), call(rejected="old")])
+
+    def test_only_an_upstream_401_retries_managed_access(self):
+        for failure in (server.ApiError(401,"malformed identity"), server.ApiError(403,"forbidden"),
+                        server.ApiError(404,"missing"), OSError("unreachable")):
+            with self.subTest(failure=failure), patch.dict(os.environ, WORKBENCH_MANAGED_PROJECT="P",
+                     WORKBENCH_MANAGED_SPACE="drive", WORKBENCH_MANAGED_SERVICE_USER="svc"), \
+                 patch.object(gateway, "managed_access",return_value="cached") as access, \
+                 patch.object(managed, "Cloud", return_value=self.storage):
+                self.storage.identity.side_effect = failure
+                with self.assertRaises(server.ApiError):
+                    managed.service_cloud()
+                access.assert_called_once_with()
+
+    def test_concurrent_401s_only_replace_the_rejected_cached_access(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(gateway,"grant_dir",Path(folder)), \
+             patch.object(gateway,"managed_session",None), patch.object(gateway,"tokens") as exchange:
+            Path(folder,"managed-refresh").write_text("r0")
+            exchange.side_effect = [{"access_token":"a1","refresh_token":"r1"},{"access_token":"a2","refresh_token":"r2"}]
+            self.assertEqual(gateway.managed_access(), "a1")
+            with ThreadPoolExecutor(4) as pool:
+                tries = [pool.submit(gateway.managed_access,rejected="a1") for _ in range(4)]
+                self.assertEqual([t.result(timeout=5) for t in tries], ["a2"]*4)
+            self.assertEqual(exchange.call_count,2)
+
+    def test_managed_diagnostics_expose_stage_without_credential_or_error_text(self):
+        with patch.dict(os.environ,WORKBENCH_MANAGED_PROJECT="P",WORKBENCH_MANAGED_SPACE="drive",
+                        WORKBENCH_MANAGED_SERVICE_USER="svc"), patch.object(gateway,"managed_access") as access, \
+             patch.object(managed,"Cloud",return_value=self.storage):
+            access.side_effect = ["synthetic-access-secret",gateway.TokenExchangeRejected(400)]
+            self.storage.identity.side_effect = server.CloudUnauthorized()
+            with self.assertLogs(level="INFO") as events, self.assertRaises(server.ApiError):
+                managed.service_cloud()
+            self.assertIn("stage=identity HTTP=401",events.output[0])
+            self.assertIn("stage=renew-rejected-access token_endpoint_http=400",events.output[1])
+            self.assertNotIn("synthetic-access-secret",str(events.output))
+            access.side_effect = None
+            self.storage.identity.side_effect = OSError("private-original-text")
+            with self.assertLogs(level="WARNING") as events, self.assertRaises(server.ApiError):
+                managed.service_cloud()
+            self.assertIn("stage=identity exception=OSError",events.output[0])
+            self.assertNotIn("private-original-text",str(events.output))
+
+    def test_running_server_recovers_rotated_grant_and_respects_removal(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(gateway, "grant_dir", Path(folder)), \
+             patch.object(gateway, "managed_session", None), patch.object(gateway, "tokens") as refresh:
+            def issue(params):
+                n = int(params["refresh_token"])
+                return {"access_token": "access"+str(n+1), "refresh_token": str(n+1)}
+            refresh.side_effect = issue
+            path = Path(folder, "managed-refresh")
+            path.write_text("0")
+            self.assertEqual(gateway.managed_access(), "access1")
+            path.write_text("9")  # rotation by an independent process
+            gateway.managed_session.access_expiry = 0
+            self.assertEqual(gateway.managed_access(), "access10")
+            path.unlink()
+            with self.assertRaises(FileNotFoundError):
+                gateway.managed_access()
+            self.assertEqual(refresh.call_count, 2)
+
+    def test_managed_rotation_retries_failed_save_without_replaying_consumed_token(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(gateway, "grant_dir", Path(folder)), \
+             patch.object(gateway, "managed_session", None), patch.object(gateway, "tokens") as refresh:
+            path = Path(folder, "managed-refresh")
+            path.write_text("original")
+            refresh.return_value = {"access_token": "ok", "refresh_token": "rotated"}
+            with patch.object(gateway, "save_refresh_file", side_effect=OSError("synthetic disk error")), \
+                 self.assertRaises(OSError):
+                gateway.managed_access()
+            self.assertEqual(gateway.managed_access(), "ok")
+            self.assertEqual(path.read_text(), "rotated")
+            self.assertEqual(refresh.call_count, 1)
+
+    def test_independent_processes_serialize_managed_rotation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "managed-refresh")
+            path.write_text("0")
+            Path(folder, "provider").write_text("0")
+            ctx = multiprocessing.get_context("spawn")
+            barrier = ctx.Barrier(2)
+            children = [ctx.Process(target=_rotate_test_grant, args=(folder, barrier)) for _ in range(2)]
+            for child in children:
+                child.start()
+            try:
+                for child in children:
+                    child.join(15)
+                    self.assertEqual(child.exitcode, 0)
+            finally:
+                for child in children:
+                    if child.is_alive():
+                        child.terminate()
+                        child.join()
+            self.assertEqual(path.read_text(), "2")

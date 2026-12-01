@@ -2,6 +2,7 @@
 from __future__ import annotations
 import base64
 from dataclasses import dataclass, field
+import fcntl
 import hashlib
 import hmac
 from http import HTTPStatus
@@ -44,11 +45,18 @@ class Session:
     owner: str = ""
     persist_dirty: bool = False
     managed_grant: Path | None = None
+    managed_previous: str = ""
 
 
 sessions = {}
 pending = {}
 lock = threading.Lock()
+
+
+class TokenExchangeRejected(ValueError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__("云盘未接受本次授权，请重新登录。")
 
 
 def tokens(params):
@@ -58,7 +66,7 @@ def tokens(params):
                      {"Host": "localhost:19200", "Content-Type": "application/x-www-form-urlencoded"})
         response = conn.getresponse()
         if response.status != 200:
-            raise ValueError("云盘未接受本次授权，请重新登录。")
+            raise TokenExchangeRejected(response.status)
         data = json.loads(response.read(65536))
         if not data.get("access_token") or data.get("token_type", "").lower() != "bearer":
             raise ValueError("云盘没有返回可用的访问凭证。")
@@ -87,6 +95,10 @@ def save_refresh(uid, refresh):
 def save_refresh_file(dest, refresh):
     tmp = dest.with_suffix(".new")
     with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        if os.geteuid() == 0 and dest.exists():
+            # A maintenance process can renew the grant on behalf of the service user.
+            owner = dest.stat()
+            os.fchown(f.fileno(), owner.st_uid, owner.st_gid)
         f.write(refresh)
         f.flush()
         os.fsync(f.fileno())
@@ -117,17 +129,31 @@ def access_for(session):
 managed_session = None
 
 
-def managed_access():
+def managed_access(*, rejected=None):
     global managed_session
     path = grant_dir / "managed-refresh"
-    with lock:
-        if managed_session is None:
-            refresh = path.read_text(encoding="ascii").strip()
-            if not refresh:
-                raise ValueError("工作台云盘连接尚未授权")
-            managed_session = Session("", refresh, 0, 0, managed_grant=path)
+    # The grant file is atomically replaced, so lock the stable volume directory.
+    # This serializes refreshes in the web server and in separate maintenance processes.
+    fd = os.open(grant_dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        refresh = path.read_text(encoding="ascii").strip()
+        if not refresh:
+            raise ValueError("工作台云盘连接尚未授权")
         session = managed_session
-    return access_for(session)
+        if session and session.managed_grant == path:
+            if rejected and session.access == rejected:
+                session.access_expiry = 0
+            if session.persist_dirty and session.managed_previous == refresh:
+                return access_for(session)
+            if not session.persist_dirty and session.refresh == refresh:
+                session.managed_previous = refresh
+                return access_for(session)
+        # Another process rotated the credential, or an operator replaced the grant.
+        managed_session = Session("", refresh, 0, 0, managed_grant=path, managed_previous=refresh)
+        return access_for(managed_session)
+    finally:
+        os.close(fd)
 
 
 def sync_session(uid):
@@ -253,7 +279,8 @@ def return_to_workbench(requested):
         value = params.get(name, [""])[0]
         if 0 < len(value) <= 512 and value.isprintable():
             result[name] = value
-    return HOME + "?" + urlencode(result)
+    anchor = "#ledger-review" if view == "projects" and url.fragment == "ledger-review" else ""
+    return HOME + "?" + urlencode(result) + anchor
 
 
 class Workbench(Handler):
@@ -390,8 +417,9 @@ class Workbench(Handler):
 
 def run():
     init_db()
-    import asset_agent
+    import asset_agent, folder_extraction
     asset_agent.start(DATABASE)
+    folder_extraction.start(DATABASE)
     threading.Thread(target=sync_loop,name="space-sync",daemon=True).start()
     with ThreadingHTTPServer(("0.0.0.0",8080),Workbench) as server:
         server.serve_forever()

@@ -167,7 +167,7 @@ class CaseNodesTest(unittest.TestCase):
         self.expect(409,self.post,"law","note-task",**(inputs|{"title":"重复编号"}))
         task = made["taskId"]
         self.post("law","submit",taskId=task,version=1,note="已索取合同附件")
-        self.post("law","reassign",taskId=task,version=2,assigneeId="view")
+        self.post("law","reassign",taskId=task,version=2,assigneeId="view",note="请按原件第八页继续核对")
         self.assertEqual(self.post("law","note-task",**inputs),made)
         self.expect(400,self.post,"law","reassign",taskId=task,version=3,assigneeId="a")
         self.originals["first"]["etag"]="v2"
@@ -175,6 +175,7 @@ class CaseNodesTest(unittest.TestCase):
         self.assertEqual(result["sourceNote"],dict(id=note,fileId="first",etag="v1",currentEtag="v2",
              name="first.pdf",note="缺内部附件",location="第8页",actorId="law",actorName="law",
              at=result["sourceNote"]["at"]))
+        self.assertIn("请按原件第八页继续核对",result["events"][-1]["note"])
         self.assertEqual(result["assigneeId"],"view")
         self.assertEqual([e["action"] for e in result["events"]],["create","submit","reassign"])
         self.assertIn("已索取合同附件", [e["note"] for e in result["events"]])
@@ -251,6 +252,70 @@ class CaseNodesTest(unittest.TestCase):
                     assigneeId="law",dueDate="2026-12-30",requestId="other")
         logged = [row["detail"] for row in self.db.execute("SELECT detail FROM biz_audit")]
         self.assertFalse(any("内部意见" in detail for detail in logged))
+
+    def test_k07_review_handoff_and_client_delivery_on_same_node(self):
+        from test_analysis import docx
+
+        self.db.execute("UPDATE biz_members SET access='editor' WHERE projectId='P' AND userId='view'")
+        self.db.execute("UPDATE managed_file_access SET visibility='internal',displayName=? WHERE file='first'",
+                        ("K07 尾款与设备放行核对单.docx",))
+        self.db.commit()
+        quote = "尾款到账并取得签收联后方可放行设备"
+        document = docx("<w:p><w:r><w:t>K07 交付</w:t></w:r></w:p>"
+                        f"<w:p><w:r><w:t>约定：{quote}。</w:t></w:r></w:p>")
+        self.cloud.download.side_effect = lambda *_: io.BytesIO(document)
+        anchor = dict(kind="passage", start=3, quote=quote, purpose="合同约定")
+        note_args = dict(fileId="first", etag="v1", location="第 2 段", anchor=anchor,
+                         note="内部意见：须查回款凭证原件", requestId="review-k07")
+        review = self.post("law", "add-note", **note_args)["noteId"]
+        self.cloud.download.assert_called_with("first", "v1")
+        node = self.create(title="K07 设备交件",
+                           tasks=[dict(kind="file", assigneeId="a", title="提交设备签收联")])
+        linked = self.post("law", "note-task", nodeId=node, noteId=review, assigneeId="law",
+                           title="核对 K07 设备放行条件", dueDate="2026-12-02", dueBasis="原件第 2 段",
+                           requestId="k07-internal")
+        internal_task = linked["taskId"]
+        self.post("law", "submit", taskId=internal_task, version=1, note="已向经办人调取凭证")
+        self.post("law", "reassign", taskId=internal_task, version=2, assigneeId="view",
+                  note="接手后先比对签收联")
+        received = next(task for task in self.read("view")["nodes"][0]["tasks"] if task["id"] == internal_task)
+        self.assertEqual(received["assigneeId"], "view")
+        self.assertEqual(received["dueBasis"], "原件第 2 段")
+        source = received["sourceNote"]
+        self.assertEqual((source["fileId"], source["name"], source["etag"], source["location"], source["anchor"]),
+                         ("first", "K07 尾款与设备放行核对单.docx", "v1", "第 2 段", anchor))
+        self.assertEqual((source["actorId"], source["note"]), ("law", note_args["note"]))
+        self.assertEqual([event["action"] for event in received["events"]], ["create", "submit", "reassign"])
+        self.assertEqual(received["events"][1]["note"], "已向经办人调取凭证")
+        self.assertIn("接手后先比对签收联", received["events"][2]["note"])
+        self.post("view", "submit", taskId=internal_task, version=3, note="已核对凭证")
+        self.post("law", "confirm", taskId=internal_task, version=4)
+        original_review = self.read("view", fileId="first")["notes"][0]
+        self.assertEqual((original_review["id"], original_review["tasks"][0]["id"],
+                          original_review["tasks"][0]["state"]), (review, internal_task, "done"))
+
+        client_node = self.read("a")["nodes"][0]
+        self.assertEqual([task["title"] for task in client_node["tasks"]], ["提交设备签收联"])
+        self.assertEqual(client_node["updates"], [])
+        delivery = client_node["tasks"][0]["id"]
+        self.post("a", "submit", taskId=delivery, version=1, fileId="second", etag="v1", note="签收联已交")
+        self.post("law", "confirm", taskId=delivery, version=2)
+        public_note = "签收联已收，交件核对完成。"
+        for _ in range(2):
+            self.post("law", "publish", nodeId=node, note=public_note, requestId="k07-publish")
+        client_node = self.read("a")["nodes"][0]
+        self.assertEqual(client_node["state"], "done")
+        self.assertEqual(client_node["tasks"][0]["attachment"]["id"], "second")
+        self.assertEqual([(item["note"], item["actorName"]) for item in client_node["updates"]],
+                         [(public_note, "law")])
+        for private_detail in (internal_task, quote, note_args["note"], "已向经办人调取凭证", "接手后先比对签收联"):
+            self.assertNotIn(private_detail, str(client_node))
+        self.expect(404, self.read, "a", fileId="first")
+        self.expect(404, self.post, "a", "submit", taskId=internal_task, version=5)
+        self.assertEqual(self.read("b")["nodes"], [])
+        self.originals["first"]["etag"] = "v2"
+        latest = next(task for task in self.read("view")["nodes"][0]["tasks"] if task["id"] == internal_task)
+        self.assertEqual((latest["sourceNote"]["etag"], latest["sourceNote"]["currentEtag"]), ("v1", "v2"))
 
     def test_review_rechecks_membership_after_cloud_read_and_preserves_archive(self):
         def remove_after_read(file):

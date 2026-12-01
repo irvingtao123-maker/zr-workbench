@@ -1,19 +1,20 @@
 import type {FlowEdge} from "./asset-register";
 
 export type Source={fileId:string;etag:string;name:string;path?:string;location:string;quote:string};
-export type Fact={id:string;productId:string;kind:string;label:string;subject:string;target:string;amount:string;currency:string;date:string;reference:string;status:string;reviewedBy?:string;ledgerTransactionId?:string;ownership?:string;supplementSources?:Source[];attributionSources?:Source[];sources:Source[]};
+export type Fact={id:string;productId:string;kind:string;label:string;subject:string;target:string;amount:string;currency:string;date:string;reference:string;status:string;reviewedBy?:string;ledgerTransactionId?:string;officialEntryId?:string;ownership?:string;attributionBlocked?:boolean;supplementSources?:Source[];attributionSources?:Source[];sources:Source[]};
 export type Product={id:string;name:string;issuer?:string;term?:string;code?:string;ambiguous?:boolean;sources:Source[]};
 export type PublicHit={id:string;title:string;url:string;publisher:string;publishedAt:string;retrievedAt:string;page:number;quote:string;matchedTerm:string;change?:"new"|"updated"|"previous";contribution?:string;findings?:{kind:string;page:number;quote:string}[]};
 export type Research={revision?:number;enabled:boolean;query:string;state:string;checkedAt:string;detail:string;terms?:string[];results?:{sources?:PublicHit[];nextTerms?:{name:string;sourceId:string;reason:string;page?:number}[];notices?:string[]}};
 export type Snapshot={products:Product[];facts:Fact[];files:{fileId:string;etag:string;name:string;path?:string;status:string;error:string;warnings?:string[]}[];unassigned:number;
-  modelFiles?:Record<string,{enabled:boolean;state:string;model:string;revision?:number}>;canManageResearch:boolean;canEdit:boolean;assignees:{id:string;name:string}[];publicResearch:Record<string,Research>;gapTasks:Record<string,string>};
+  modelFiles?:Record<string,{enabled:boolean;state:string;model:string;revision?:number}>;canManageResearch:boolean;canEdit:boolean;canPostCash?:boolean;assignees:{id:string;name:string}[];publicResearch:Record<string,Research>;gapTasks:Record<string,string>;linkedTasks?:Record<string,{task:string;title:string;assigneeId:string;dueDate:string;state:string}>};
+export type DeskSnapshot=Omit<Snapshot,"files"|"modelFiles">;
 export type AssetSection="investigation"|"asset"|"valuation"|"flow";
 export const isAssetSection=(view:string):view is AssetSection=>["investigation","asset","valuation","flow"].includes(view);
 export const cashKinds=["income","expense","internal"];
 export const states:Record<string,string>={candidate:"待核",confirmed:"已核",conflict:"有冲突",rejected:"已排除"};
 export function sourceHref(project:string,section:AssetSection,source:Source,params:URLSearchParams){
   const url=new URLSearchParams({view:"project-files",project,file:source.fileId,etag:source.etag,location:source.location,fromAsset:section});
-  for(const key of ["productId","factId","assetTab","flowCurrency","flowStart","flowEnd","cashRoute","flowList","assetState","assetDate","assetScope","graphFocus","graphPage"]){
+  for(const key of ["productId","factId","assetTab","flowCurrency","flowStart","flowEnd","cashRoute","flowList","assetState","assetDate","assetScope","graphFocus","graphPage","flowBook","flowTab"]){
     const value=params.get(key);if(value)url.set(key,value);
   }
   return "/workbench/?"+url;
@@ -39,4 +40,38 @@ export function cashPaths(facts:Fact[],currency:string,start:string,end:string){
 export function scaledAmount(amount:bigint,scale:number){
   const digits=amount.toString().padStart(scale+1,"0");
   return money(scale?digits.slice(0,-scale)+"."+digits.slice(-scale):digits);
+}
+
+export function inventoryKey(fact:Fact){
+  const name=fact.subject||fact.target;
+  // Unknown objects and unattributed items must not coalesce across unrelated source files.
+  return JSON.stringify([fact.productId,fact.productId?"":fact.ownership,name||fact.id,
+    !fact.productId&&fact.ownership!=="公司固有"?fact.sources[0]?.fileId:""]);
+}
+export function inventoryGroups(facts:Fact[]){
+  const groups=new Map<string,Fact[]>();
+  for(const fact of facts){
+    const key=inventoryKey(fact);
+    const group=groups.get(key);
+    if(group)group.push(fact);else groups.set(key,[fact]);
+  }
+  return [...groups.values()];
+}
+
+export function previousValuation(current:Fact,rows:Fact[]){
+  if(current.status!=="confirmed"||!current.subject||!current.date||!current.currency||
+     (!current.productId&&current.ownership!=="公司固有")||!["评估值","账面价值"].includes(current.label))return null;
+  const key=inventoryKey(current);
+  const comparable=rows.filter(f=>f.status!=="rejected"&&f.currency===current.currency&&f.label===current.label&&inventoryKey(f)===key&&f.date);
+  if(comparable.filter(f=>f.date===current.date).length!==1)return null;
+  const lastDate=comparable.filter(f=>f.date<current.date).map(f=>f.date).sort().pop();
+  const last=comparable.filter(f=>f.date===lastDate);
+  if(last.length!==1||last[0].status!=="confirmed")return null;
+  const previous=last[0];
+  if(![previous,current].every(f=>/^\d{1,19}(?:\.\d{1,9})?$/.test(f.amount)&&f.sources.length))return null;
+  const scale=Math.max(...[previous,current].map(f=>(f.amount.split(".")[1]||"").length));
+  const units=(value:string)=>{const [whole,part=""]=value.split(".");return BigInt(whole+part.padEnd(scale,"0"));};
+  const delta=units(current.amount)-units(previous.amount);
+  const change=delta===0n?"持平":(delta<0n?"减少 ":"增加 ")+scaledAmount(delta<0n?-delta:delta,scale)+" "+current.currency;
+  return {previous,change};
 }

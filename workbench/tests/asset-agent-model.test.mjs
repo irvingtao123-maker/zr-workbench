@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {cashPaths, scaledAmount, sourceHref} from "../../overlay/asset-agent-model.ts";
+import {cashPaths, previousValuation, scaledAmount, sourceHref} from "../../overlay/asset-agent-model.ts";
 
 test("the funding graph counts reviewed transactions once, retaining distinct references and original precision", () => {
   const base={kind:"income",subject:"乙",target:"甲",currency:"CNY",date:"2026-11-28",status:"confirmed",amount:"600000.00"};
@@ -23,4 +23,14 @@ test("viewing a file preserves its exact version, path selection and active queu
   const url=new URL(sourceHref("p","flow",src,params),"https://localhost");
   assert.deepEqual(Object.fromEntries(url.searchParams),{view:"project-files",project:"p",file:"file",etag:"etag",location:"第 6 段",fromAsset:"flow",
     productId:"prod",factId:"601",cashRoute:"path",flowList:"queue"});
+});
+
+test("a valuation difference compares two distinct reviewed periods for the same asset and price basis",()=>{
+  const before={id:"s1",productId:"p",subject:"K07设备",label:"评估值",kind:"valuation",status:"confirmed",currency:"CNY",amount:"9007199254740993.01",date:"2026-09-30",sources:[{fileId:"A",etag:"v1"}]};
+  const after={...before,id:"s2",amount:"9007199254740992.99",date:"2026-10-31"};
+  assert.equal(previousValuation(after,[before,after]).change,"减少 0.02 CNY");
+  for(const change of [{label:"起拍价"},{currency:"USD"},{productId:"other"},{status:"candidate"},{sources:[]}]){
+    assert.equal(previousValuation(after,[{...before,...change},after]),null);
+  }
+  assert.equal(previousValuation(after,[before,{...before,id:"s3",amount:"11000"},after]),null);
 });

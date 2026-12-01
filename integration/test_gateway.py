@@ -11,6 +11,9 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(gateway.return_to_workbench("/workbench/?cloudView=projects&project=P-31&unused=x"),
                          "/workbench/?cloudView=projects&project=P-31")
         self.assertEqual(gateway.return_to_workbench("/workbench/admin?anything=ignored"), "/workbench/admin")
+        self.assertEqual(gateway.return_to_workbench("/workbench?view=projects&project=ZR-TRUST#ledger-review"),
+                         "/workbench/?view=projects&project=ZR-TRUST#ledger-review")
+        self.assertEqual(gateway.return_to_workbench("/workbench?view=projects#unknown"), "/workbench/?view=projects")
         self.assertEqual(gateway.return_to_workbench("/workbench/?view=project-files&file=f&etag=v1&fromTask=t&unused=x"),
                          "/workbench/?view=project-files&file=f&etag=v1&fromTask=t")
         for destination in ("https://example.org/workbench/", "//example.org/workbench/", "/workbench/login"):

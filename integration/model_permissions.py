@@ -4,6 +4,8 @@ from contextvars import ContextVar
 import json
 import os
 import sqlite3
+import time
+from uuid import uuid4
 
 import business
 import managed_space
@@ -14,7 +16,15 @@ before_send = ContextVar("before_model_send", default=None)
 PURPOSE = "提取待核台账与补证事项"
 
 
+class InProgress(ApiError):
+    def __init__(self):
+        super().__init__(409,"当前版本正在提取，请稍后刷新")
+
+
 def init(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS model_extraction_locks(
+        project TEXT, file TEXT, etag TEXT, model TEXT, token TEXT, expires REAL,
+        PRIMARY KEY(project,file,etag,model))""")
     db.execute("""CREATE TABLE IF NOT EXISTS model_followups (
         draft TEXT PRIMARY KEY REFERENCES ai_drafts(id), task TEXT NOT NULL REFERENCES case_actions(id),
         assignee TEXT NOT NULL, due TEXT NOT NULL)""")
@@ -43,8 +53,12 @@ def require(db,user,project,file,etag):
 
 
 @contextmanager
-def fence(db,user,project,file,etag,cloud):
-    revision=require(db,user,project,file,etag)
+def fence(db,user,project,file,etag,cloud,verify=None):
+    def revision_in(connection):
+        if verify is not None:
+            return verify(connection,cloud)
+        return require(connection,user,project,file,etag)
+    revision=revision_in(db)
     path=db.execute("PRAGMA database_list").fetchone()[2]
     if not path:
         raise ApiError(503,"不能核对独立的模型授权事务")
@@ -53,7 +67,7 @@ def fence(db,user,project,file,etag,cloud):
             fresh.row_factory=sqlite3.Row
             if not same_version(cloud.check_read(file)["etag"],etag):
                 raise ApiError(409,"原件已换版，请重新核对分析授权")
-            if require(fresh,user,project,file,etag)!=revision:
+            if revision_in(fresh)!=revision:
                 raise ApiError(409,"处理期间授权已变化")
     token=before_send.set(check)
     try:
@@ -108,7 +122,45 @@ def _followups(db,user,project,file,etag,data,write):
         return result
 
 
-def dispatch(db,user,method,data):
+def _processed_count(db, p, file, etag, selected_model):
+    row = db.execute("SELECT analyzed_etag,requested_model,analysis FROM project_files WHERE project=? AND file=?", (p,file)).fetchone()
+    if not row or not row["requested_model"] or not same_version(row["analyzed_etag"],etag):
+        return None
+    method = json.loads(row["analysis"] or "{}").get("method")
+    if method not in ("openai:"+selected_model, "local:source-check"):
+        return None
+    return db.execute("SELECT count(*) FROM ai_drafts WHERE project=? AND file=? AND trim(etag,?)=?",
+                      (p,file,'"',etag.strip('"'))).fetchone()[0]
+
+
+@contextmanager
+def _claim(db, project, file, etag):
+    """Single-file and folder actions share one current-version execution claim."""
+    identity = (project,file,etag.strip('"'),model())
+    token = uuid4().hex
+    condition = "project=? AND file=? AND etag=? AND model=?"
+    with business._transaction(db,True):
+        cached = _processed_count(db,*identity)
+        if cached is None:
+            now = time.time()
+            claimed = db.execute("""INSERT INTO model_extraction_locks VALUES(?,?,?,?,?,?)
+                ON CONFLICT(project,file,etag,model) DO UPDATE SET token=excluded.token,expires=excluded.expires
+                WHERE model_extraction_locks.expires<=?""",(*identity,token,now+900,now)).rowcount
+            if not claimed:
+                raise InProgress()
+    def check(conn):
+        row = conn.execute("SELECT token FROM model_extraction_locks WHERE "+condition,identity).fetchone()
+        if not row or row[0] != token:
+            raise InProgress()
+    try:
+        yield cached,check
+    finally:
+        if cached is None:
+            with business._transaction(db,True):
+                db.execute("DELETE FROM model_extraction_locks WHERE "+condition+" AND token=?",(*identity,token))
+
+
+def dispatch(db,user,method,data,*,folder_guard=None):
     project,file=key_values(data)
     etag=business._string(data.get("etag"),"原件版本",512,True)
     access=business.require_project(db,user,project)
@@ -149,13 +201,30 @@ def dispatch(db,user,method,data):
             return status()
     if action!="run":
         raise ApiError(400,"分析操作无效")
+    etag = meta["etag"]
+    def resolve_permission(conn,storage):
+        if folder_guard is not None:
+            return folder_guard(conn,storage)
+        return require(conn,user,project,file,etag)
+    resolve_permission(db,cloud)
+    with _claim(db,project,file,etag) as (cached,check_claim):
+        if cached is not None:
+            return status()|{"count":cached}
+        def verify(conn,storage):
+            check_claim(conn)
+            return resolve_permission(conn,storage)
+        count = _extract(db,user,actor,access,project,file,etag,meta,cloud,verify)
+        return status()|{"count":count}
+
+
+def _extract(db,user,actor,access,project,file,etag,meta,cloud,verify):
     from server import read_limited, prepare_analysis
     from office_ingest import size_limit
     from ledger_extract import extract_ledger_drafts
     from analysis import AnalysisError
     import ai_drafts, space_sync
     name=managed_space.display_metadata(db,project,file,meta)["name"]
-    with fence(db,user,project,file,etag,cloud) as authorized_revision:
+    with fence(db,user,project,file,etag,cloud,verify) as authorized_revision:
         with cloud.download(file,etag) as response:
             body=read_limited(response,size_limit(name))
         try:
@@ -165,8 +234,11 @@ def dispatch(db,user,method,data):
             raise ApiError(error.status,str(error)) from error
     if not same_version(etag,cloud.check_read(file)["etag"]):
         raise ApiError(409,"分析期间原件已换版")
+    if verify(db,cloud) != authorized_revision:
+        raise ApiError(409,"分析期间授权已变化，请重新处理")
     with business._transaction(db,True):
-        if require(db,user,project,file,etag) != authorized_revision:
+        current_revision = verify(db,None)
+        if current_revision != authorized_revision:
             raise ApiError(409, "分析期间授权已变化，请重新处理")
         old=db.execute("SELECT analysis,analyzed_etag FROM project_files WHERE project=? AND file=?",(project,file)).fetchone()
         prev=json.loads(old["analysis"]) if old and old["analysis"] and same_version(old["analyzed_etag"],etag) else {}
@@ -178,4 +250,4 @@ def dispatch(db,user,method,data):
         db.execute("INSERT OR IGNORE INTO manual_sources VALUES(?,?)",(project,file))
         ai_drafts.store(db,{"projectId":project,"fileId":file,"bindingId":"manual-version:"+project,"etag":etag},result)
         business.append_audit(db,actor,"model.extract",project,file,PURPOSE+" · "+model())
-        return status()|{"count":len(result.get("drafts",[]))}
+        return len(result.get("drafts",[]))

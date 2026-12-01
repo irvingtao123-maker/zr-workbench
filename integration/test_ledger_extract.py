@@ -16,6 +16,20 @@ class LedgerTests(unittest.TestCase):
         with patch.object(ledger,"structured_response",return_value={"records":rows,"overflow":overflow}):
             return ledger.extract_ledger_drafts("合成记录.txt",body.encode())
 
+    def test_bank_aliases_recover_distinct_receipts_despite_identical_amounts(self):
+        headers=["交易日期","付款账户","收款账户","交易金额","交易流水号","收付方向","币种","产品名称","摘要"]
+        body=[["2026-09-25","TENANT","TRUST","96850","BR-0925-01","实收","CNY","甲信托计划","九月租金"],
+              ["2026-10-26","TENANT","TRUST","96850","BR-1026-01","实收","CNY","甲信托计划","十月租金"],
+              ["2026-11-26","TENANT","TRUST","96850","BR-1126-01","实收","CNY","甲信托计划","尚未到账"]]
+        segments={f"明细 · 第 {i} 行":" | ".join(values) for i,values in enumerate([headers]+body,1)}
+        table=[(f"明细!A{i}",row) for i,row in enumerate(body,2)]
+        rows=[]
+        with patch("reconciliation._table",return_value=(["明细"],headers,table)):
+            ledger._fill_bank_columns(rows,segments,"交易明细.xlsx",b"")
+        self.assertEqual([(r["entry"]["transferRef"],r["entry"]["amount"],r["entry"]["cashDirection"]) for r in rows],
+                         [("BR-0925-01","96850.00","income"),("BR-1026-01","96850.00","income")])
+        self.assertEqual(rows[1]["fieldEvidence"]["amount"]["location"],"明细 · 第 3 行")
+
     def test_nine_categories_and_field_citations(self):
         samples = [
             ("asset", "合成设备的账面金额为1.25万元。", {"amount":"1.25万元"}),

@@ -104,6 +104,16 @@ class ReconcileTest(unittest.TestCase):
         self.db.execute("DELETE FROM biz_members WHERE userId='law'");self.db.commit()
         with self.assertRaises(biz.BusinessError): self.api()
 
+    def test_repeated_receipt_cannot_be_counted_as_second_independent_transaction(self):
+        bank=self.manual("b","明细!A2")
+        receipt=self.manual("a","回单页")
+        self.decision([bank],[1])
+        with self.assertRaisesRegex(biz.BusinessError,"已登记"):
+            self.decision([receipt],[1])
+        self.decision([receipt,bank],[1,2],"match")
+        self.assertEqual(self.api()["count"],1)
+        self.assertEqual(len(self.api()["transactions"][0]["evidence"]),2)
+
     def test_competing_reviews_and_corrected_receipt(self):
         first=self.manual("a","回单 01")
         wrong=self.manual("b","明细!A2",reference="R2")

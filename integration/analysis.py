@@ -267,13 +267,23 @@ def ensure_model_input_safe(segments):
         raise AnalysisError("材料中含疑似凭据或私钥配置，已跳过模型处理。请移除敏感配置后另存提交。")
 
 
-def structured_response(segments, model, instructions, name, schema, max_tokens):
-    ensure_model_input_safe(segments)
+def _service_key():
     try:
         key = KEY_FILE.read_text(encoding="ascii").strip()
     except (OSError, UnicodeError):
-        key = ""
-    if not key or not all(33 <= ord(c) <= 126 for c in key):
+        return ""
+    return key if all(33 <= ord(c) <= 126 for c in key) else ""
+
+
+def service_configuration():
+    from model_permissions import model
+    return {"provider": "OpenAI", "model": model(), "keyConfigured": bool(_service_key())}
+
+
+def structured_response(segments, model, instructions, name, schema, max_tokens):
+    ensure_model_input_safe(segments)
+    key = _service_key()
+    if not key:
         raise AnalysisError("模型分析密钥未配置或格式无效。", 503)
     payload = {
         "model": model, "store": False, "max_output_tokens": max_tokens,

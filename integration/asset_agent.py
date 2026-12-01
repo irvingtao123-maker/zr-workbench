@@ -39,6 +39,8 @@ def init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS asset_gap_tasks(
         project TEXT NOT NULL REFERENCES biz_projects(id), fact TEXT NOT NULL, task TEXT NOT NULL REFERENCES case_actions(id),
         PRIMARY KEY(project,fact))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS asset_posted_cash(
+        project TEXT NOT NULL, fact TEXT NOT NULL, entry TEXT NOT NULL REFERENCES biz_entries(id), PRIMARY KEY(project,fact))""")
     asset_discovery.init(db)
     import asset_model
     asset_model.init(db)
@@ -111,6 +113,57 @@ def _ledger_confirmation(db,p,files,snap):
             tx=matches[0]
             if {anchor(s) for s in fact["sources"]} <= {anchor(s) for s in tx["evidence"]}:
                 fact.update(status="confirmed",reviewedBy="资金核对台账",ledgerTransactionId=tx["id"])
+
+
+def _post_cash(db,user,actor,project,product,fact,files):
+    import ai_drafts
+    if "flow" not in business.WRITE_TYPES[actor["role"]]:
+        raise ApiError(403,"当前角色无权登记项目收付")
+    if (not product or product["ambiguous"] or fact["status"] not in ("candidate","confirmed")
+        or fact["kind"] not in ("income","expense") or fact["currency"]!="CNY"
+        or not all(fact[k] for k in ("reference","date","subject","target","amount","sources"))):
+        raise ApiError(409,"请先核清产品、流水号、收付账户、日期及人民币金额")
+    ref=business.transfer_reference(fact["reference"])
+    fields=dict(type="flow",cashDirection=fact["kind"],status=asset_discovery.CASH[fact["kind"]],
+                amount=fact["amount"],date=fact["date"],fromParty=fact["subject"],toParty=fact["target"],
+                transferRef=ref,clientVisible=False,title=product["name"]+" · "+fact["label"]+" · "+ref)
+    rows=db.execute("""SELECT * FROM ai_drafts WHERE project=? AND kind='flow' AND
+                       (transferRef=? OR (transferRef='' AND adopted IS NULL AND payload LIKE '%.xlsx%'))""",(project,ref))
+    bank_cache={}
+    others=[]
+    for source_row in rows:
+        if (source_row["file"] in files and same_version(source_row["etag"],files[source_row["file"]]["etag"])
+                and ai_drafts._source_allowed(db,actor,source_row)):
+            row=ai_drafts._bank_projection(db,source_row,bank_cache)
+            if row["transferRef"]==ref:
+                others.append(row)
+    if others:
+        related=ai_drafts._group(others)
+        if related["cashConflict"] or any(related[k] and related[k]!=fields[k] for k in ai_drafts.CASH_FIELDS):
+            raise ApiError(409,"同一流水号的资料记载不一致，请先在项目台账中核对")
+    existing=db.execute("SELECT id FROM biz_entries WHERE projectId=? AND type='flow' AND deleted=0 AND transferRef=?",(project,ref)).fetchone()
+    if existing:
+        entry=business._entry(db,project,existing[0])
+        if (not ai_drafts._visible_entries(db,actor,[entry]) or entry["clientVisible"] or not entry["amount"]
+            or Decimal(entry["amount"])!=Decimal(fields["amount"])
+            or any(entry[k]!=fields[k] for k in ("cashDirection","status","date","fromParty","toParty"))):
+            raise ApiError(409,"该流水号已有登记，请由有权限的经办人核对原记录")
+    else:
+        entry=business.dispatch(db,user,"entries","POST",dict(fields,projectId=project,source=fact["sources"][0]["name"]))["entry"]
+    if fact.get("officialEntryId")==entry["id"]:
+        return {"entryId":entry["id"]}
+    all_sources=asset_discovery._unique(fact["sources"]+fact.get("attributionSources",[]))
+    for src in all_sources:
+        # Every source that determined the amount or its ownership protects the resulting official entry.
+        key=sha256(json.dumps([entry["id"],src],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+        cited_fields=fields if src in fact["sources"] else dict(type="flow",title="产品归属依据")
+        payload=dict(entry=dict(cited_fields,source=src["name"]),location=src["location"],quote=src["quote"])
+        db.execute("""INSERT OR IGNORE INTO ai_drafts(id,binding,project,file,etag,kind,payload,created,adopted,transferRef)
+            VALUES(?,?,?,?,?,'flow',?,?,?,?)""",("asset-post-"+key,"asset-posted:"+project,project,src["fileId"],src["etag"],
+            json.dumps(payload,ensure_ascii=False),business._now(),entry["id"],ref))
+    db.execute("INSERT OR REPLACE INTO asset_posted_cash VALUES(?,?,?)",(project,fact["id"],entry["id"]))
+    business.append_audit(db,actor,"asset.post-cash",project,entry["id"],ref)
+    return {"entryId":entry["id"]}
 
 
 def _approved_source(product,job):
@@ -187,15 +240,16 @@ def _gap_key(fact):
 
 
 def _assign(db,user,actor,p,data,fact):
-    if fact["kind"]!="gap" or not fact["sources"] or fact["status"]=="rejected":
-        raise ApiError(400,"请从待补证事项建立跟进")
+    if fact["kind"] not in ("gap","disposal","valuation") or not fact["sources"] or fact["status"]=="rejected":
+        raise ApiError(400,"当前资料记录不能建立跟进")
+    title=business._string(data.get("title",fact["label"]),"待办名称",200,True)
     assignee=business._string(data.get("assigneeId"),"经办人",200,True)
     due=case_nodes._date(data)
     key=_gap_key(fact)
-    existing=db.execute("""SELECT t.task,a.assigneeId,a.dueDate FROM asset_gap_tasks t
+    existing=db.execute("""SELECT t.task,a.title,a.assigneeId,a.dueDate FROM asset_gap_tasks t
         JOIN case_actions a ON t.task=a.id WHERE t.project=? AND t.fact=?""",(p,key)).fetchone()
     if existing:
-        if (existing["assigneeId"],existing["dueDate"])!=(assignee,due):
+        if (existing["title"],existing["assigneeId"],existing["dueDate"])!=(title,assignee,due):
             raise ApiError(409,"此项已派工，请到项目跟进办理移交或改期")
         return {"ok":True,"taskId":existing["task"]}
     src=fact["sources"][0]
@@ -203,7 +257,7 @@ def _assign(db,user,actor,p,data,fact):
     note=case_nodes.dispatch(db,user,"POST",dict(base,action="add-note",fileId=src["fileId"],etag=src["etag"],
         location=src["location"][:200],note=(fact["label"]+"\n"+src["quote"])[:3900]))
     result=case_nodes.dispatch(db,user,"POST",dict(base,action="note-task",noteId=note["noteId"],
-        nodeTitle="资产调查补证",title=fact["label"][:200],assigneeId=assignee,dueDate=due))
+        nodeTitle={"gap":"资产调查补证","disposal":"资产处置","valuation":"资产估值"}[fact["kind"]],title=title,assigneeId=assignee,dueDate=due))
     db.execute("INSERT INTO asset_gap_tasks VALUES(?,?,?)",(p,key,result["taskId"]))
     return result
 
@@ -238,20 +292,52 @@ def dispatch(db,user,method,data):
     with business._transaction(db,write):
         scope,actor=_access(db,user,p,write)
         files={fid:f for fid,f in files.items() if managed_space.can_reference(db,actor,p,fid)}
+        view=data.get("view","") if not write else ""
+        if view not in ("","files","desk","attribution"):
+            raise ApiError(400,"资料视图无效")
+        can_manage=scope["access"]=="manager" and not scope["archived"]
+        if view=="files":
+            _,listing=asset_discovery._docs(db,p,files,{})
+            return dict(actorId=actor["id"],files=listing,canManageResearch=can_manage,
+                        modelFiles={fid:asset_model.status(db,p,meta) for fid,meta in files.items()})
         allowed=asset_model.allowed_models(db,p)
         snap=asset_discovery.snapshot(db,p,files,allowed_models=allowed)
+        if view=="attribution":
+            return dict(actorId=actor["id"],canEdit=case_nodes._manage(scope),
+                        products=[{k:prod[k] for k in ("id","name","issuer","term","code")} for prod in snap["products"]
+                                  if not prod["ambiguous"]],
+                        facts=[fact for fact in snap["facts"] if not fact["productId"] and fact["ownership"]!="公司固有"])
         _ledger_confirmation(db,p,files,snap)
         products={v["id"]:v for v in snap["products"]}
+        import ai_drafts
+        posted_rows=db.execute("""SELECT a.fact,e.* FROM asset_posted_cash a
+            JOIN biz_entries e ON e.id=a.entry WHERE a.project=? AND e.deleted=0""",(p,))
+        posted={row["fact"]:row for row in ai_drafts._visible_entries(db,actor,(business.legal_register.decode(r) for r in posted_rows))}
+        for fact in snap["facts"]:
+            row=posted.get(fact["id"])
+            if (row and row["status"]==asset_discovery.CASH.get(fact["kind"]) and row["amount"]
+                    and Decimal(row["amount"])==Decimal(fact["amount"])
+                    and all(row[key]==fact[field] for key,field in (("fromParty","subject"),("toParty","target"),
+                            ("date","date"),("cashDirection","kind"),("transferRef","reference")))):
+                fact.update(officialEntryId=row["id"])
+                if fact["status"] in ("candidate","confirmed"):
+                    fact.update(status="confirmed",reviewedBy="项目台账")
         facts={v["id"]:v for v in snap["facts"]}
         if not write:
-            tasks=dict(db.execute("SELECT fact,task FROM asset_gap_tasks WHERE project=?",(p,)))
-            return dict(snap,actorId=actor["id"],canEdit=case_nodes._manage(scope),
-                canManageResearch=scope["access"]=="manager" and not scope["archived"],
+            tasks={t["fact"]:t for t in db.execute("""SELECT t.fact,t.task,a.title,a.assigneeId,a.dueDate,a.state
+                FROM asset_gap_tasks t JOIN case_actions a ON t.task=a.id WHERE t.project=?""",(p,))}
+            linked={f["id"]:tasks[k] for f in facts.values() if f["kind"] in ("gap","disposal","valuation")
+                    and f["sources"] and (k:=_gap_key(f)) in tasks}
+            if view=="desk":
+                del snap["files"]
+            else:
+                snap["modelFiles"]={fid:asset_model.status(db,p,meta) for fid,meta in files.items()}
+            return dict(snap,actorId=actor["id"],canPostCash="flow" in business.WRITE_TYPES[actor["role"]] and case_nodes._manage(scope),canEdit=case_nodes._manage(scope),
+                canManageResearch=can_manage,
                 assignees=[m for m in case_nodes._members(db,p,actor).values() if m["role"]!="client"],
                 publicResearch=_public_view(db,p,products,files),
-                modelFiles={fid:asset_model.status(db,p,meta) for fid,meta in files.items()},
-                gapTasks={f["id"]:tasks[k] for f in facts.values() if f["kind"]=="gap" and f["sources"]
-                          and (k:=_gap_key(f)) in tasks})
+                gapTasks={fid:t["task"] for fid,t in linked.items()},
+                linkedTasks={fid:{k:t[k] for k in ("task","title","assigneeId","dueDate","state")} for fid,t in linked.items()})
         action=data.get("action")
         if action=="authorize-model":
             meta=files.get(business._string(data.get("fileId"),"文件编号",512,True))
@@ -273,16 +359,20 @@ def dispatch(db,user,method,data):
                 reason=business._string(data.get("reason"),"归属依据",600,True)
                 result={"productId":asset_discovery.assign_product(db,p,files,fid,pid,reason,actor["id"],allowed_models=allowed)}
                 business.append_audit(db,actor,"asset.assign-product",p,fid,reason)
-            elif action in ("review","task"):
+            elif action in ("review","task","post-cash"):
                 fact=facts.get(business._string(data.get("factId"),"调查记录",180,True))
                 if not fact or (fact["productId"] or "")!=pid:
                     raise ApiError(409,"调查记录或版本已变化，请重新查看")
+                if action=="post-cash":
+                    if data.get("expectedStatus")!=fact["status"] and not fact.get("officialEntryId"):
+                        raise ApiError(409,"核验状态已变化，请刷新")
+                    return _post_cash(db,user,actor,p,products.get(pid),fact,files)
                 if action=="task":
                     return _assign(db,user,actor,p,data,fact)
                 decision=data.get("decision")
                 if data.get("expectedStatus")!=fact["status"]:
                     raise ApiError(409,"其他经办人已更新这条记录，请刷新后核对")
-                if fact.get("ledgerTransactionId"):
+                if fact.get("ledgerTransactionId") or fact.get("officialEntryId"):
                     raise ApiError(409,"这笔收付已在资金核对台账确认，请在原台账中复核")
                 result={"status":asset_discovery.review(db,p,files,fact["id"],
                     "reset" if decision=="pending" else decision,actor["id"],allowed_models=allowed)}

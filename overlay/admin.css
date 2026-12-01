@@ -1,30 +1,33 @@
 body:has(.adm-shell) {margin:0;}
 .adm-shell {
-  --adm-ink: #1e303b;
-  --adm-green: #20665f;
-  --adm-line: #d8e0e3;
-  --adm-muted: #566972;
+  --adm-ink: #1d3029;
+  --adm-green: #195747;
+  --adm-line: #d7dfd8;
+  --adm-muted: #52645b;
   min-height: 100dvh;
   display: grid;
   grid-template: 60px 1fr / 215px minmax(0,1fr);
-  background: #f2f5f6;
+  background: #fff;
   color: var(--adm-ink);
   font: 14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
 }
 .adm-shell *, .adm-shell *::before, .adm-shell *::after {box-sizing:border-box;}
 .adm-shell h1,.adm-shell h2,.adm-shell h3,.adm-shell p {margin:0;}
+.adm-service {display:grid;grid-template-columns:max-content 1fr;gap:10px 24px;margin:20px 0 0;}
+.adm-service dt {color:var(--adm-muted);}
+.adm-service dd {margin:0;overflow-wrap:anywhere;}
 .adm-shell button,.adm-shell input,.adm-shell select,.adm-shell textarea {font:inherit;}
 .adm-shell button,.adm-shell a {cursor:pointer;}
 .adm-shell button:disabled {cursor:not-allowed;opacity:.52;}
 .adm-shell a {color:inherit;text-decoration:none;}
 .adm-shell :focus-visible {outline:3px solid #427d94;outline-offset:3px;}
-.adm-top {grid-column:1/-1;display:flex;align-items:center;gap:16px;background:var(--adm-ink);color:#f2f6f7;padding:0 28px;}
+.adm-top {grid-column:1/-1;display:flex;align-items:center;gap:16px;background:#193d34;color:#f2f6f7;padding:0 28px;}
 .adm-brand,.adm-top-right,.adm-row,.adm-title-row,.adm-page-title,.adm-person,.adm-member-ops {display:flex;align-items:center;gap:10px;}
 .adm-brand strong {font-weight:640;font-size:17px;letter-spacing:.035em;}
 .adm-divider {height:19px;width:1px;background:#657984;}
 .adm-top-right {margin-left:auto;}
 .adm-header-btn {border:1px solid #687e88;color:#f6f8f5;background:transparent;border-radius:5px;padding:7px;line-height:0;}
-.adm-side {display:flex;flex-direction:column;background:#ffffff;border-right:1px solid var(--adm-line);padding:27px 14px 20px;}
+.adm-side {display:flex;flex-direction:column;background:#f3f5f1;border-right:1px solid var(--adm-line);padding:27px 14px 20px;}
 .adm-side nav {display:grid;gap:5px;}
 .adm-side nav button,.adm-back {display:flex;align-items:center;gap:11px;border:0;background:transparent;color:#435661;padding:11px 14px;border-radius:6px;text-align:left;}
 .adm-side nav button[aria-current="page"] {background:#e4efed;color:#1d554f;font-weight:650;}

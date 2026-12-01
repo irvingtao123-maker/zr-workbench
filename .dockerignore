@@ -17,4 +17,5 @@
 !overlay/asset-chart/NOTICE*
 !overlay/asset-*.ts
 !overlay/project-context.ts
+!overlay/processing-message.ts
 **/node_modules
