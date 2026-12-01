@@ -50,12 +50,20 @@ type按原意选 asset资产权属或处置、valuation评估/起拍、flow资�
 event已公告或计划发生的重要节点、claim债权申报、opinion材料已经写明的法律争点或具名意见、review审查复核、followup明确后续待办。
 按约支付、定期结算或提供明细等一般履约事项归 followup，只有具体交易或有明确交易主体的付款安排归 flow。不要为了凑齐类型而创造记录；同一项事实只择最合适的一个类别。未付款、待核实、计划、引用他人意见必须保留原有语气。
 location照抄位置键，quote照抄这一位置中完整且连续的句子，保留否定/条件/归属/币种；单条最多1000字符。title是该quote内简短的连续原文，不得概括、改写或自下法律结论。
-fields仅列该quote内可以归属同一事项的字段，各raw也须是连续原文。没有证据的字段直接省略。不要把日期当金额，把认购合同额当实付额，或为未有年份的期限补年份。
+fields仅列该quote内可以归属同一事项的字段，各raw也须是连续原文。没有原文依据时，省略fields数组内的对应项。不要把日期当金额，把认购合同额当实付额，或为未有年份的期限补年份。
 每个有明确办理期限的独立事项，填写dueDate与原文明确的负责人。claim的outstandingAmount只填写原文明确的待核余额或未偿余额，与原申报本金amount分开。流水按单笔交易提取，请区分发生和计划，同一交易的回款核对与申报引文保持一致。
 amount依据类型分别为资产账面金额、评估参考金额、交易金额、申报金额、复核涉及金额；auctionAmount仅限估值记录的本次起拍价。金额raw须包含数字和人民币单位（例如250万元）；不要换算，不可选外币、单价、比例或区间边界。
 date为记录自身的发生、登记或估值基准日；dueDate只选明确办理期限；两者均需原文有完整年月日，不截取另一事项日期。assignee仅承办人，
 fromParty/toParty 在资金记录指付款方/收款方、债权记录指债权人/债务人、资产记录指权利主体/持有或处置主体，禁止猜测。
 每批最多16条；若还有独立事项没有列出，overflow=true。不要提出原文之外的行动。"""
+
+DEEPSEEK_LEDGER_FORMAT = """
+按以下 JSON 模板组织输出。模板只说明结构，类别按原文选择，尖括号内的占位文字不得照抄。
+{"records":[{"type":"review","location":"<输入的位置键>","quote":"<该位置的连续原文>","title":"<quote内的连续短语>","fields":[{"field":"amount","raw":"<quote内的原始金额>"}]}],"overflow":false}
+顶层始终包含 records 数组和 overflow 布尔值。每条记录必须完整包含 type、location、quote、title、fields。type 与 field 只用 schema 中的英文枚举。
+fields 始终是数组，无字段写 "fields":[]。每个字段仅含 field 和 raw 两个字符串；同一字段在一条记录中最多出现一次。
+逐字从输入复制 location。从这个位置的值中复制可唯一定位的一段作为 quote。保留原有中英文标点、全半角、引号、数字和空格；表格或 CSV 保留列间原样的分隔符，不把各列改写成一句话。不得跨位置拼接。title 和 raw 都要能在 quote 内原样找到。
+返回前逐条对照输入，无法准确引用的事项跳过。没有可核实的事项返回 {"records":[],"overflow":false}。"""
 
 
 DEMO_ROW = re.compile(r"示例|样例|举例|例如|演示(?:用|数据|项目|案例|页面|界面)|测试数据|虚构|模拟(?:数据|案例)|"
@@ -620,6 +628,8 @@ def extract_ledger_drafts(name: str, body: bytes, *, training: bool = False, acc
     model = configured_model()
     batches = list(_batches(segments))
     instructions = INSTRUCTIONS.format(scope=TRAINING_SCOPE if training else NORMAL_SCOPE)
+    if provider_id() == "deepseek":
+        instructions += DEEPSEEK_LEDGER_FORMAT
     from contextvars import copy_context
     context = copy_context()
     def analyze(batch):

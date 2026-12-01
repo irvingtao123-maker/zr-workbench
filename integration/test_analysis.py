@@ -209,6 +209,25 @@ class DeepSeekExtractionTests(unittest.TestCase):
         with self.assertRaisesRegex(a.AnalysisError, "无法在指定位置"):
             self.analyze()
 
+    def test_ledger_prompt_preserves_empty_fields_and_exact_csv_quote(self):
+        import ledger_extract as ledger
+        source = '需复核附件,  “送审稿”；等待回复。'
+        record = {"type": "review", "location": "第 2 行", "quote": source, "title": "需复核附件", "fields": []}
+        self.response(json.dumps({"records": [record], "overflow": False}))
+        body = ("事项\n" + source).encode()
+        drafts = ledger.extract_ledger_drafts("核对.csv", body)["drafts"]
+        self.assertEqual([(row["location"], row["quote"]) for row in drafts], [("第 2 行", source)])
+        req = self.open.call_args.args[0]
+        prompt = json.loads(req.data)["messages"][0]["content"]
+        example = next(json.loads(line) for line in prompt.splitlines() if line.startswith('{"records":['))
+        self.assertTrue(a._valid_extraction_json(example, ledger.SCHEMA))
+        self.assertIn('"fields":[]', prompt)
+        self.assertIn("表格或 CSV 保留列间原样的分隔符", prompt)
+        record["quote"] = source.replace(",  ", "，")
+        self.response(json.dumps({"records": [record], "overflow": False}))
+        with self.assertRaisesRegex(a.AnalysisError, "原文核验"):
+            ledger.extract_ledger_drafts("核对.csv", body)
+
     def test_missing_key_does_not_send_or_fall_back_and_errors_are_redacted(self):
         self.key.read_text.side_effect = FileNotFoundError()
         with self.assertRaisesRegex(a.AnalysisError, "密钥"):
