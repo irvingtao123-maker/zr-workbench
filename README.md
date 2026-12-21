@@ -1,8 +1,13 @@
 # 中融工作台
 
-供项目负责人、律师、经办人和委托人协作办理项目。成员在工作台交件、阅卷和跟进事项。OpenCloud 保存原件，项目权限、办理记录、证据关联和复核结果存入 SQLite。
+本仓库同时维护云盘协作服务与本机项目工作台。两套服务共享云盘接入能力，各自保留业务库和权限校验。检出代码不会迁移或合并已有数据。
 
-## 本地启动
+- [本机工作台](postgres-local/README.md) 使用 PostgreSQL 16，提供本机业务入口、案卷处理和申报核对。第六阶段的构建、配置和验收说明见该目录及 [OpenSpec 变更](openspec/changes/prepare-local-workbench-production/tasks.md)。
+- 下文介绍云盘协作服务。OpenCloud 保存原件，云盘侧办理记录和身份映射由配套服务维护。其 SQLite 数据与本机工作台的 PostgreSQL 数据分别管理。
+
+开发时只提交源码、通用规则和合成测试。密钥、脱敏名单、项目配置、证据材料、备份和运行报告留在部署主机。提交前按文件检查暂存内容，禁止强制加入忽略项。
+
+## 云盘协作服务启动
 
 需要 Docker Engine、支持可选 `env_file` 的 Compose v2、Python 3 和支持 `-addext` 的 OpenSSL。在仓库根目录执行：
 

@@ -73,6 +73,23 @@ class CaseNodesTest(unittest.TestCase):
             fn(*args,**kwargs)
         self.assertEqual(error.exception.status,code)
 
+    def test_task_links_back_to_each_milestone_and_only_discloses_internal_links_to_team(self):
+        import project_journal
+
+        self.create(requestId="split-obligations")
+        tid = self.task("a")["id"]
+        for stage, title in [("债权申报", "补件送交"), ("合同交付", "交易附件归档")]:
+            project_journal.dispatch(self.db, self.people["law"], "overview", "POST", {
+                "projectId": "P", "expectedActorId": "law", "action": "case-save",
+                "stage": stage, "title": title, "version": 0, "requestId": title, "taskIds": [tid]})
+        grouped = self.read("law")["nodes"]
+        self.assertEqual(len(grouped), 1)
+        self.assertEqual(len(grouped[0]["tasks"]), 2)
+        linked = next(t for t in grouped[0]["tasks"] if t["id"] == tid)
+        self.assertEqual([m["title"] for m in linked["milestones"]], ["补件送交", "交易附件归档"])
+        self.assertNotIn("milestones", self.task("a"))
+        self.assertNotIn("milestones", self.task("b"))
+
     def test_scope_review_resubmit_history_and_published_progress(self):
         node=self.create(requestId="create")
         self.assertEqual(self.create(requestId="create"),node)

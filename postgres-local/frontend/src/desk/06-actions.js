@@ -1,0 +1,185 @@
+function modal(title,action,html,id='',save='保存'){
+  dialog.innerHTML='<div class="row"><h2>'+esc(title)+'</h2>'+button('关闭','close','link')+'</div><form data-form="'+action+'" data-id="'+esc(id)+'">'+html+'<p class="error" role="alert"></p>'+(save?'<button class="primary">'+save+'</button>':'')+'</form>';
+  dialog.showModal();
+}
+const level='<label>权限<select name="level"><option value="reader">内部只读</option><option value="operator">经办人</option><option value="lawyer">复核律师（须核实身份）</option></select></label>';
+async function action(b){
+  const {action:a,id}=b.dataset;
+  if(['followNode','followLog','followEntry'].includes(a)){
+    if(dialog.open)dialog.close();
+    filters.set('tasks',a==='followEntry'?{tab:'log',entry:id}:{tab:a==='followLog'?'log':'tasks',node:id});
+    await nav('tasks');
+    if(current==='tasks')window.scrollTo(0,0);
+    return;
+  }
+  if(['claimRelated','claimEvidence','traceJump','bizFollow','history'].includes(a)&&dialog.open){
+    const form=dialog.querySelector('form[data-form=route]');
+    if(form?.elements.namedItem('reason')&&[...form.elements].some(el=>el.name&&(el.tagName==='SELECT'?el.selectedIndex>0:el.value))){
+      const item=itemById(form.dataset.id);
+      claimDrafts.set(item.id,{stamp:item.stamp,fields:[...new FormData(form)]});
+    }
+  }
+  if(a.startsWith('oc'))return cloudAction(a,id,b);
+  if(a.startsWith('biz'))return practiceAction(a,id,b);
+  if(a.startsWith('gov'))return govAction(a,id);
+  if(a.startsWith('center'))return centerAction(a,id);
+  if(a==='cloudHistory'){
+    const r=items.find(x=>x.fid===id);
+    return modal('版本记录','',r.history?.length?table('time 时间|reason 操作|rev 版次|sha 版本校验值',r.history):'<p>当前授权范围内暂无版本记录。</p>','','')
+  }
+  if(a.startsWith('trace'))return traceAction(a,id);
+  if(checkActions.includes(a))return checkAction(a,id,b);
+  if(archiveActions.includes(a))return archiveAction(a,id);
+  if(a==='loginCloud')return enterCloud();
+  if(a==='toggle')return signIn(!setup);
+  if(a==='logout'){try{await api('logout',{})}finally{signIn()}return}
+  if(a==='close')return dialog.close();
+  if(a==='nav'){
+    if(id==='trace'&&b.closest?.('aside'))filters.delete('traceView');
+    // Overview totals cover every line. Side navigation still restores the last working filter.
+    if(b.closest?.('.homeSheet')){
+      if(id==='checks'){filters.delete('checkIssues');checkFilter='全部';checkSearch=''}
+      if(id==='claims')filters.delete('claims');
+    }
+    return nav(id);
+  }
+  if(a==='openReview')return openReview(id);
+  if(a==='openClaim'){if(dialog.open)dialog.close();return inspectClaim(id)}
+  if(a==='taskRange'){filters.set('tasks',{range:id});return nav('tasks')}
+  if(a==='reviewRange'){filters.set('review',{state:id,source:'procedure'});return nav('review')}
+  if(a==='openSchedule'){if(dialog.open)dialog.close();await nav('log');if(current==='log')return practiceAction('bizShow',id);return}
+  if(a==='openIssue'){
+    await nav('checks');
+    if(current!=='checks')return;
+    const match=ledger.issues.filter(x=>String(x.id)===id);
+    if(match.length===1)return inspect(match[0]);
+    if(!filters.get('checkIssues'))$('#checkIssues').click();
+    say('该事项已有变化，请在差异清单重新选择。');return;
+  }
+  if(a==='claimEvidence'){
+    dialog.close();govMode='申报';govPage=0;govQ='#'+id;
+    await nav('govern');
+    if(current==='govern'&&govData.facts.some(x=>x.key==='L'+id))return govAction('govDetail','L'+id);
+    return;
+  }
+  if(a==='prev'||a==='next'){page+=a==='next'?1:-1;list();if(current==='files')$('.fileBar').scrollIntoView({block:'start'});return}
+  if(a==='password')return modal('修改密码并退出','password',input('old','当前密码','password')+pass);
+  if(a==='create')return modal('新增内部账号',a,account+level.replace('<select name="level">','<select name="level"><option value="guest">共享访客（仅脱敏稿）</option>')+pass);
+  if(a==='role')return modal('调整权限 · '+id,a,level+'<p>保存后该账号需重新登录。</p>',id);
+  if(a==='reset')return modal('重置密码 · '+id,a,pass,id);
+  if(['enable','disable'].includes(a))return modal(b.textContent+'账号',a,'<p>确认'+b.textContent+' '+esc(displayTerm(id))+'？</p>',id,'确认');
+  if(a==='new'||a==='newFromFile')return editWork(null,a==='newFromFile'?id:'');
+  if(a==='edit'){
+    const t=items.find(x=>x.id===id);if(!t)throw Error('任务已变化，请刷新后重试');
+    return editWork(t)
+  }
+  if(a==='notePage'){
+    const box=b.closest('article').querySelector('.sourceRegion');
+    if(box.childElementCount){box.hidden=!box.hidden;return}
+    const res=await api(id,null,true),blob=await res.blob();
+    if(!box.isConnected||!dialog.open)return;
+    const img=document.createElement('img'),paper=document.createElement('div');
+    img.alt='批注对应的整页原件';img.src=URL.createObjectURL(blob);
+    img.onload=img.onerror=()=>URL.revokeObjectURL(img.src);
+    img.onclick=()=>img.classList.toggle('zoom');
+    paper.className='paper';paper.append(img);box.append(paper);
+    return;
+  }
+  if(a==='noteLink'){
+    const form=b.closest('form');
+    if([...new FormData(form).values()].some(x=>x.trim()))throw Error('请先保存或清空正在编辑的批注');
+    return archiveAction('link',id,{locator:b.closest('article').dataset.locator,source:form.querySelector('b').textContent});
+  }
+  if(a==='notes'||a==='clauseNote'){
+    const stamp=generation,h=await api('files/'+id+'/notes');
+    if(stamp!==generation)return;
+    const entries=h.notes.map(n=>{
+      const page=/^第\s*([1-9]\d*)\s*页(?=$|[，, ·、：:])/.exec(n.locator||'')?.[1];
+      const region=h.scope?.[page]?'trace/scope/'+h.scope[page]+'/'+id+'/'+page:
+        page&&h.pages?.includes(+page)?'pp/'+id+'/'+page+'/original':'';
+      const view=region?button('查看第 '+page+' 页','notePage','link',region):'';
+      const link=n.locator&&h.latest&&canEdit()?button('用此定位关联证据','noteLink','link',id):'';
+      return '<article data-locator="'+esc(n.locator||'')+'"><small>'+esc(displayTerm(n.author))+' · '+esc(n.time)+
+        (n.tags?.length?' · '+esc(n.tags.map(t=>'#'+t).join(' ')):'')+'</small>'+
+        (n.locator?'<div>'+esc(n.locator)+view+link+'</div>':'')+
+        (n.excerpt?'<blockquote>'+esc(n.excerpt)+'</blockquote>':'')+
+        '<div class="noteBody">'+esc(n.body)+'</div>'+(view?'<div class="sourceRegion"></div>':'')+'</article>';
+    }).join('');
+    const fields=canEdit()?'<label>追加批注<textarea required rows="3" name="body" maxlength="2000"></textarea></label>'+
+      '<details class="noteDetails"'+(a==='clauseNote'?' open':'')+'><summary>定位、摘录和标签</summary>'+
+      input('locator','原件位置','text','maxlength="160" placeholder="第 3 页、合同条款或单元格"')+
+      '<label>原文摘录<textarea rows="2" name="excerpt" maxlength="800"></textarea></label>'+
+      input('tags','内部标签','text','maxlength="240" placeholder="用逗号分隔，最多 8 个"')+
+      '<small>批注仅供内部核对，引用原件需另行登记证据。</small></details>':'';
+    modal('内部批注','notes','<p><b>'+esc(h.title)+'</b> · 第 '+h.edition+' 版'+(h.latest?'':' · 历史版本')+(canReadFile()?button('本版原件','download','link',id):'')+'</p>'+
+      (entries||'<p>暂无批注</p>')+fields,id,canEdit()?'追加':'');
+    if(a==='clauseNote'&&canEdit()){
+      if(!h.latest){say('此版本已有新版，请核对现版。');return}
+      const form=dialog.querySelector('form');
+      form.elements.locator.value=b.dataset.locator;
+      form.elements.excerpt.value=b.dataset.quote||'';
+    }
+    return;
+  }
+  if(a==='download'){
+    const res=await api('files/'+id,null,true), link=document.createElement('a');
+    link.href=URL.createObjectURL(await res.blob());
+    const cd=res.headers.get('Content-Disposition')||'';
+    const encoded=cd.split("UTF-8''")[1];
+    link.download=encoded?decodeURIComponent(encoded):(cd.match(/filename="?([^";]+)/i)?.[1]||'原件');
+    link.click();setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+  }
+}
+async function submit(f){
+  const {form:a,id,rev}=f.dataset,d=Object.fromEntries(new FormData(f));
+  if(a==='logFollow'){
+    const record=await api('follow-activity',{...d,files:new FormData(f).getAll('files')});
+    dialog.close();filters.set('tasks',{node:d.node,tab:'log',entry:record.id});
+    await nav('tasks');say('进展已登记');return;
+  }
+  if(a==='updateProgress'){
+    await api('project-progress',{...d,rev:Number(rev)});
+    dialog.close();await nav('home');say('项目进度已登记');return;
+  }
+  if(a==='ocFeedback')return cloudSubmit(f,d);
+  if(a.startsWith('biz'))return practiceSubmit(a,id,d,f);
+  if(a==='govSave'){
+    await api('govern/'+id,{...d,rev:Number(rev),stamp:f.dataset.stamp});
+    dialog.close();await nav('govern');say('核对意见已记录');return
+  }
+  if(a==='centerSave'||a==='centerCategory'){
+    if(a==='centerSave')await api('center/'+id,{...d,rev:Number(rev)});
+    else await api('files/'+id+'/category',{...d,revision:Number(rev)});
+    dialog.close();await nav('center');say('已记录');return
+  }
+  if(a.startsWith('trace'))return traceSave(a,id,d);
+  if(checkActions.includes(a))return checkSave(a,id,d,f);
+  if(archiveActions.includes(a))return archiveSave(f,a,id,d);
+  if(a==='login'){
+    const stamp=++authEpoch;
+    const result=await api(setup?'setup':adminEntry?'admin/login':'login',d);
+    if(stamp!==authEpoch)return;
+    token=result.token;last=Date.now();
+    try{await nav('home')}catch(e){releaseSession();signIn();throw e}return;
+  }
+  if(a==='password'){await api('password',d);signIn();say('密码已修改，请重新登录');return}
+  if(a==='new'||a==='edit'){
+    if(!d.node)delete d.node;
+    await api('tasks',a==='new'?d:{...d,id,rev:Number(rev),minutes:d.minutes===''?null:Number(d.minutes)});
+    if(a==='new')filters.set('tasks',{node:d.node||f.dataset.node||''});
+    if(current!=='tasks'){dialog.close();await nav('tasks');say('已保存');return}
+  }
+  else if(a==='notes')await api('files/'+id+'/notes',d);
+  else await api('accounts',{...d,login:id||d.login,action:a});
+  dialog.close();dialog.innerHTML='';await nav(current);say('已保存');
+}
+async function busy(b,fn){
+  b.disabled=true;try{await fn()}catch(e){say(e.message)}finally{b.disabled=false}
+}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(b)busy(b,()=>action(b))});
+document.addEventListener('submit',e=>{e.preventDefault();busy(e.target.querySelector('button.primary'),()=>submit(e.target))});
+window.addEventListener('pagehide',()=>{releaseSession();resetView();app.replaceChildren()});
+window.addEventListener('pageshow',e=>{if(e.persisted)signIn()});
+let last=Date.now();
+for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{last=Date.now()});
+setInterval(()=>{if(token&&Date.now()-last>=1800000){releaseSession();signIn();say("会话已超时，请重新登录")}},10000);

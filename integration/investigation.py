@@ -13,6 +13,7 @@ from server import ApiError, same_version
 
 ENTITY_KINDS = ("产品", "主体", "账户", "资产")
 EDGE_KINDS = ("合同拟投", "实际付款", "权属", "担保", "关联", "处置", "评估", "起拍", "成交", "回款")
+CONTRACT_AMOUNT_BASES = {"unknown":"口径待核", "committed":"指定标的约定额", "ceiling":"合同额度上限"}
 STATES = ("待核", "已核", "有争议", "已排除")
 OWNERSHIPS = ("归属待核", "公司固有", "信托项下")
 MATCH_STATES = ("确认", "驳回", "暂缓", "撤销")
@@ -28,6 +29,7 @@ def init(db):
             id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES biz_projects(id), leftId TEXT NOT NULL REFERENCES inv_entities(id),
             rightId TEXT NOT NULL REFERENCES inv_entities(id), kind TEXT NOT NULL, state TEXT NOT NULL, summary TEXT NOT NULL,
             start TEXT NOT NULL, end TEXT NOT NULL, amount TEXT NOT NULL, currency TEXT NOT NULL,
+            contractReference TEXT NOT NULL DEFAULT '', amountBasis TEXT NOT NULL DEFAULT 'unknown',
             ownership TEXT NOT NULL, gap TEXT NOT NULL, taskId TEXT REFERENCES case_actions(id),
             actorName TEXT NOT NULL, at TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1)""",
         """CREATE TABLE IF NOT EXISTS inv_evidence (
@@ -54,6 +56,11 @@ def init(db):
     )
     for stmt in statements:
         db.execute(stmt)
+    columns = {row[1] for row in db.execute("PRAGMA table_info(inv_edges)")}
+    if "contractReference" not in columns:
+        db.execute("ALTER TABLE inv_edges ADD COLUMN contractReference TEXT NOT NULL DEFAULT ''")
+    if "amountBasis" not in columns:
+        db.execute("ALTER TABLE inv_edges ADD COLUMN amountBasis TEXT NOT NULL DEFAULT 'unknown'")
 
 
 def _json(x):
@@ -80,8 +87,10 @@ def _internal(db, user, project, write=False):
 
 
 def _files(db, project, actor):
+    from case_catalog import scope_files
+    allowed=scope_files(db,project)
     ids=[row[0] for row in db.execute("SELECT DISTINCT file FROM case_file_notes WHERE project=?",(project,))
-         if managed_space.can_reference(db,actor,project,row[0])]
+         if (allowed is None or row[0] in allowed) and managed_space.can_reference(db,actor,project,row[0])]
     files={}
     if ids:
         cloud=project_cloud(db,project,None)
@@ -195,7 +204,37 @@ class Investigation:
                          "holdings":holdings,"latest":prices})
         return {"items":rows[page*PAGE:(page+1)*PAGE],"total":len(rows)}
 
+    def relation_network(self):
+        """Project structural links with authorized evidence; payments belong to the funds ledger."""
+        edges = []
+        used = set()
+        notes = set()
+        for edge in self.edges.values():
+            if edge["kind"] not in ("合同拟投", "权属", "担保", "关联") or edge["state"] == "已排除":
+                continue
+            left, right = edge["leftId"], edge["rightId"]
+            record = {k:edge[k] for k in ("id","kind","state","summary","start","end","stale",
+                                          "amount","currency","contractReference","amountBasis")}
+            record.update(leftId=self.canonical[left], rightId=self.canonical[right],
+                          rawLeftId=left, rawRightId=right,
+                          support=[r["id"] for r in edge["refs"] if not r["counter"]],
+                          counter=[r["id"] for r in edge["refs"] if r["counter"]])
+            edges.append(record)
+            used.update((self.canonical[left], self.canonical[right]))
+            notes.update(r["id"] for r in edge["refs"])
+        entities = []
+        for eid, entity in self.entities.items():
+            if self.canonical[eid] in used:
+                entities.append({k:entity[k] for k in ("id","name","kind","ident","noteId")} |
+                                {"canonical":self.canonical[eid]})
+                notes.add(entity["noteId"])
+        cards = {n:{k:self.cards[n][k] for k in ("id","name","fileId","etag","location","quote","note","stale")}
+                 for n in notes}
+        return dict(actorId=self.actor["id"], entities=entities, edges=edges, cards=cards)
+
     def snapshot(self, scope, data):
+        if data.get("view") == "relation-network":
+            return self.relation_network()
         root = data.get("root","")
         file = data.get("file","")
         filters = _filters(data)
@@ -271,15 +310,36 @@ class Investigation:
             for n in support+counter: self.card(n)
             if state=="已核":
                 self.card(left["noteId"]); self.card(right["noteId"])
-            values=(left["id"],right["id"],kind,state,summary,start,end,amount,currency,ownership,
+            previous=None
+            if action=="revise":
+                previous=_require(self.edges,d.get("id"))
+                rid=previous["id"]
+                business._check_version(d,previous["version"])
+            contract_ref=""
+            basis="unknown"
+            if kind=="合同拟投":
+                if "contractReference" in d:
+                    contract_ref=_text(d,"contractReference",200,False)
+                elif previous and previous["kind"]==kind:
+                    contract_ref=previous["contractReference"]
+                if "amountBasis" in d:
+                    basis=business._choice(d["amountBasis"],CONTRACT_AMOUNT_BASES,"合同金额口径")
+                    if basis!="unknown" and not amount:
+                        raise ApiError(400,"请填写对应口径的合同金额")
+                elif (previous and previous["kind"]==kind and not previous["stale"] and
+                      set(support)=={r["id"] for r in previous["refs"] if not r["counter"]} and
+                      set(counter)=={r["id"] for r in previous["refs"] if r["counter"]} and
+                      (left["id"],right["id"],amount,currency,contract_ref)==tuple(
+                          previous[k] for k in ("leftId","rightId","amount","currency","contractReference"))):
+                    basis=previous["amountBasis"]
+            values=(left["id"],right["id"],kind,state,summary,start,end,amount,currency,contract_ref,basis,ownership,
                     _text(d,"gap",200,False),actor["name"],now)
             if action=="edge":
                 db.execute("""INSERT INTO inv_edges(id,project,leftId,rightId,kind,state,summary,start,end,amount,currency,
-                              ownership,gap,actorName,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (rid,p,*values))
+                              contractReference,amountBasis,ownership,gap,actorName,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (rid,p,*values))
             else:
-                old=_require(self.edges,d.get("id"));rid=old["id"];business._check_version(d,old["version"])
                 db.execute("""UPDATE inv_edges SET leftId=?,rightId=?,kind=?,state=?,summary=?,start=?,end=?,
-                           amount=?,currency=?,ownership=?,gap=?,actorName=?,at=?,version=version+1 WHERE id=?""", (*values,rid))
+                           amount=?,currency=?,contractReference=?,amountBasis=?,ownership=?,gap=?,actorName=?,at=?,version=version+1 WHERE id=?""", (*values,rid))
                 db.execute("DELETE FROM inv_evidence WHERE edge=?",(rid,))
             db.executemany("INSERT INTO inv_evidence(edge,noteId,counter) VALUES(?,?,?)",
                            [(rid,n,int(n in counter)) for n in support+counter])
@@ -328,6 +388,11 @@ class Investigation:
             raise ApiError(400,"未知调查操作")
         if action in ("edge","revise","match"):
             detail=(state+" · "+reason) if action=="match" else (kind+" · "+state+" · "+summary)
+            if action!="match" and kind=="合同拟投":
+                if contract_ref:
+                    detail+=" · "+contract_ref
+                if amount:
+                    detail+=" · "+CONTRACT_AMOUNT_BASES[basis]+" "+amount+" "+currency
             sources=([a["noteId"],b["noteId"]] if action=="match"
                      else support+counter+[left["noteId"],right["noteId"]])
             db.execute("INSERT INTO inv_changes(project,objectId,actor,at,action,detail,sourceIds) VALUES(?,?,?,?,?,?,?)",

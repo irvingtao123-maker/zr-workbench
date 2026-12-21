@@ -1,0 +1,28 @@
+.cp-assets a.cv-action{text-decoration:none}
+.cp-assets .tr-layout,.cp-assets .pv-guides{min-width:0;overflow-wrap:anywhere}
+.cp-assets .tr-chip,.cp-assets .tr-path-link{background:none;text-align:left;font:inherit}
+.cp-assets .cp-dialog{position:fixed;margin:auto;padding:0;color:var(--ink);border:1px solid var(--line);border-radius:17px;background:#fff;max-width:calc(100vw - 24px);width:660px;max-height:min(86vh,900px);box-shadow:0 28px 100px #12231945}
+.cp-dialog::backdrop{background:#17251d55;backdrop-filter:blur(2px)}
+.cp-dialog>header{display:flex;align-items:center;gap:15px;justify-content:space-between;border-bottom:1px solid var(--line);padding:16px 22px}
+.cp-dialog>header h2{font-size:19px;line-height:1.4}
+.cp-dialog>div{padding:20px 22px;font-size:14px}
+.cp-dialog form,.cp-dialog label{display:grid;gap:12px;min-width:0}
+.cp-dialog label{gap:5px}
+.cp-dialog form>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.cp-dialog input,.cp-dialog select{border:1px solid var(--line-strong);border-radius:6px;padding:8px 9px;min-width:0;width:100%;font:inherit;color:inherit;background:white}
+.cp-dialog small,.cp-dialog label{color:var(--muted);font-size:13px}
+.cp-dialog details{padding:10px 0;border-bottom:1px solid var(--line)}
+.cp-dialog h3{margin:18px 0 6px}
+.cp-dialog summary{cursor:pointer}
+.cp-dialog footer{display:flex;justify-content:flex-end}
+.cp-assets [role=alert]{color:var(--danger)}
+@media(max-width:520px){.cp-dialog form>div{grid-template-columns:1fr}}
+.cp-dialog .case-research{display:grid;gap:.6rem}
+.cp-dialog .case-research button{justify-self:start}
+.cp-dialog .case-research .case-row{display:flex;align-items:center;justify-content:space-between;gap:1rem}
+.cp-dialog .case-research h3{font-size:1.05rem;margin:.45rem 0}
+.cp-dialog .case-log{padding:.7rem 0;border-bottom:1px solid var(--line)}
+.cp-dialog .case-log small,.cp-dialog .case-log span{display:block;color:var(--muted);font-size:.8rem}
+.cp-dialog .case-log p{white-space:pre-wrap;overflow-wrap:anywhere;margin:.35rem 0}
+.cp-dialog .case-research select{background:var(--surface-soft);border:1px solid var(--line-strong);border-radius:8px;padding:.55em .72em}
+.cp-dialog .doc-actions{display:flex;flex-wrap:wrap;gap:10px}

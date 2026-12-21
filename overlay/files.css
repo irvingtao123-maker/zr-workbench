@@ -137,3 +137,26 @@
 .rf-card-cite strong,.rf-picked strong{font-size:.8rem}.rf-passage[data-current=true]{outline:1px solid #9aaf9c;padding-inline:4px}.rf-passage mark{background:#f9e8b2;color:inherit}
 .rf-mobile-switch{display:none}
 @media(max-width:950px){.rf-mobile-switch{display:flex;padding:0 16px}.rf-mobile-switch button{border:0;background:none;font:inherit;color:var(--muted);padding:4px}.rf-mobile-switch button[aria-pressed=true]{border-bottom:2px solid var(--pine);color:var(--pine)}.rf-mobile-paper .rf-review,.rf-mobile-notes:not(.rf-document-only) .rf-paper{display:none}.rf-original{max-height:68vh}}
+
+/* Text-only copies stay separate from the original-file viewer and its permissions. */
+.rc-tools,.rc-shared{border:1px solid #d9e2db;border-radius:10px;background:#fff;padding:14px 18px;margin:12px 0;min-width:0}
+.rc-tools .pw-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.rc-tools label{font-size:13px;color:#405a50;display:block}
+.rc-tools textarea{display:block;width:100%;max-width:42rem;margin-top:6px;padding:8px;border:1px solid #bfcfc6;border-radius:6px;font:inherit}
+.rc-tools p{font-size:14px;line-height:1.7;overflow-wrap:anywhere}
+.rc-paper{max-height:50vh;overflow:auto;overscroll-behavior:contain;margin:12px 0;padding:16px;background:#f7f9f7}
+.rc-paper small,.rc-shared small{color:#50695c}
+.rc-paper p{margin:3px 0 12px;white-space:pre-wrap}
+.rc-paper mark{background:#ffe89c;color:#28302a}
+.rc-shared h3{margin:0 0 12px;font-size:16px}
+.rc-shared>.rc-tools{margin-bottom:0}
+.rc-modes,.rc-archive>div{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.rc-modes{border-bottom:1px solid var(--border)}
+.rc-modes button,.rc-archive button{padding:8px 12px;border:0;background:transparent;color:var(--muted);font:inherit;font-size:14px;cursor:pointer}
+.rc-modes button{border-bottom:2px solid transparent}
+.rc-modes button[aria-pressed=true]{font-weight:600;color:var(--pine);border-bottom-color:var(--pine)}
+.rc-archive{display:grid;gap:6px;padding:10px 12px;background:#f5f8f6;border:1px solid var(--border);border-radius:9px}
+.rc-archive button{border-radius:5px;padding:6px 10px}
+.rc-archive button b{margin-left:6px;font-size:12px}
+.rc-archive button:hover,.rc-archive button[aria-pressed=true]{background:#deeee6;color:#185643}
+.rc-archive>div+div{border-top:1px solid var(--border);padding-top:6px}

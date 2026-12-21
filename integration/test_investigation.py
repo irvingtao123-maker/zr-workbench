@@ -89,6 +89,68 @@ class InvestigationTest(unittest.TestCase):
         with self.assertRaises(server.ApiError):
             self.call(user="c",root=a)
 
+    def test_relation_network_across_products_uses_identity_and_current_evidence_access(self):
+        a=self.entity("产品甲","产品")
+        b=self.entity("产品乙","产品")
+        c=self.entity("设备","资产",ident="S01")
+        duplicate=self.entity("设备","资产",note="n2",ident="S02")
+        alias=self.entity("旧设备名称","资产",note="n2",ident="S01")
+        ac=self.edge(a,c,state="已核",amount="120000.25",currency="CNY",contractReference="CN-02 / 一期",amountBasis="committed")
+        bc=self.edge(b,alias,state="已核",support=["n1"],counter=["n2"],amount="900",currency="USD",amountBasis="ceiling")
+        other=self.edge(a,duplicate,state="待核")
+        self.edge(a,b,kind="实际付款",state="已核",amount="500",currency="CNY")
+        self.edge(b,a,kind="关联",state="已排除")
+        self.call("match",leftId=c,rightId=alias,decision="确认",version=0,reason="同一设备编号")
+        read=lambda:self.call(view="relation-network")
+        network=read()
+        edges={e["id"]:e for e in network["edges"]}
+        self.assertEqual(set(edges),{ac,bc,other})
+        self.assertEqual((edges[ac]["amount"],edges[ac]["currency"],edges[ac]["contractReference"]),("120000.25","CNY","CN-02 / 一期"))
+        self.assertEqual((edges[bc]["amount"],edges[bc]["currency"]),("900.00","USD"))
+        self.assertEqual([edges[e]["amountBasis"] for e in (ac,bc,other)],["committed","ceiling","unknown"])
+        self.assertEqual((edges[other]["amount"],edges[other]["currency"],edges[other]["contractReference"]),("","",""))
+        self.assertEqual(edges[ac]["rightId"],edges[bc]["rightId"])
+        self.assertEqual(edges[bc]["rawRightId"],alias)
+        self.assertNotEqual(edges[ac]["rightId"],edges[other]["rightId"])
+        self.assertEqual(edges[bc]["counter"],["n2"])
+        self.assertEqual(network["cards"]["n2"]["location"],"第 7 页")
+        self.files["f2"]["etag"]="2"
+        edges={e["id"]:e for e in read()["edges"]}
+        self.assertTrue(edges[bc]["stale"])
+        self.assertNotEqual(edges[ac]["rightId"],edges[bc]["rightId"])
+        del self.files["f2"]
+        self.assertEqual([e["id"] for e in read()["edges"]],[ac])
+        self.assertNotIn("n2",read()["cards"])
+        with self.assertRaises(server.ApiError):
+            self.call(user="c",view="relation-network")
+
+    def test_old_edges_and_legacy_revision_keep_optional_commitment_identifier(self):
+        a=self.entity("产品甲","产品")
+        c=self.entity("一期项目","资产")
+        association=self.edge(a,c,state="已核",amount="100",currency="CNY")
+        # Simulate an existing installation before the optional contract identifier.
+        self.db.execute("ALTER TABLE inv_edges DROP COLUMN contractReference")
+        self.db.execute("ALTER TABLE inv_edges DROP COLUMN amountBasis")
+        investigation.init(self.db)
+        investigation.init(self.db)
+        self.db.commit()
+        record=lambda:self.call(view="relation-network")["edges"][0]
+        self.assertEqual((record()["contractReference"],record()["amount"],record()["amountBasis"]),("","100.00","unknown"))
+        revision=dict(id=association,leftId=a,rightId=c,kind="合同拟投",summary="一期认购",
+                      state="已核",amount="100",currency="CNY",support=["n1"])
+        with self.assertRaises(business.BusinessError):
+            self.call("revise",**revision,version=1,amountBasis="estimated")
+        self.call("revise",**revision,version=1,contractReference="TR-01/1",amountBasis="committed")
+        self.call("revise",**revision,version=2)
+        self.assertEqual(record()["contractReference"],"TR-01/1")
+        self.assertEqual(record()["amountBasis"],"committed")
+        self.assertIn("TR-01/1",self.call(edgeId=association)["history"][0]["detail"])
+        self.call("revise",**revision,version=3,contractReference="")
+        self.assertEqual(record()["contractReference"],"")
+        self.assertEqual(record()["amountBasis"],"unknown")
+        with self.assertRaises(server.ApiError):
+            self.call("revise",**{**revision,"amount":""},version=4,amountBasis="committed")
+
     def test_identity_does_not_rewrite_originals_and_can_be_reversed(self):
         a=self.entity("甲","主体",ident="101");b=self.entity("甲","主体",ident="102")
         c=self.entity("甲曾用名","主体",ident="101");d=self.entity("项目账户","账户")

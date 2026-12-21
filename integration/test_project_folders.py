@@ -53,7 +53,7 @@ class DocumentDAV(FakeCloud):
             elif method=="PUT":
                 raw=body.read()
                 self.nodes[original]=(fid,tag,len(raw))
-                self.bodies[original]=raw.decode()
+                self.bodies[original]=raw.decode(errors="surrogateescape")
             else:
                 destination=unquote(urlsplit(headers["Destination"]).path)
                 if not destination.startswith(base): raise AssertionError("移动目标越界")
@@ -71,7 +71,7 @@ class DocumentDAV(FakeCloud):
         tag=self.nodes[original][1]
         if headers.get("If-Match")!=tag:
             raise server.ApiError(412,"版本已变化")
-        raw=self.bodies[original].encode()
+        raw=self.bodies[original].encode(errors="surrogateescape")
         content=raw[:1] if headers.get("Range") else raw
         res=BytesIO(content)
         res.getheader={"ETag":tag,"Content-Length":str(len(content))}.get
@@ -105,9 +105,9 @@ class ProjectFolderConsumers(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return patcher.start()
 
-    def files_api(self,op,uid="law",body=b"",**data):
+    def files_api(self,op,uid="law",body=b"",headers=None,**data):
         handler=Mock(wfile=BytesIO(),rfile=BytesIO(body),
-                     headers={"Content-Length":str(len(body)),"Content-Type":"application/octet-stream"})
+                     headers={"Content-Length":str(len(body)),"Content-Type":"application/octet-stream",**(headers or {})})
         params=dict(projectId="P",expectedActorId=uid,**data)
         managed_space.handle(handler,op,urlsplit("/?"+urlencode(params)),self.db,self.user(uid))
         return handler

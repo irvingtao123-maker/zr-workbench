@@ -19,16 +19,19 @@ from uuid import uuid4
 import analysis
 import business
 from server import ApiError
-from office_ingest import size_limit
+import discovery_pages
+import project_facts
 
 
-FORMAT = 2
+FORMAT = 3
 MONEY = re.compile(r"(?<![\d.负−-])(?P<currency>人民币|美元|港元|CNY|RMB|USD|HKD)?\s*(?P<number>\d+(?:,\d{3})*(?:\.\d+)?)\s*(?P<unit>[万亿]?)\s*(?P<end>美元|港元|元)(?!/)")
 DAY = re.compile(r"(?<!\d)(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?")
 HAN_DAY = re.compile(r"([〇○零一二三四五六七八九]{4})年([一二三四五六七八九十]{1,3})月([一二三四五六七八九十]{1,3})日")
 HAN_DIGITS = dict(zip("〇○零一二三四五六七八九","000123456789"))
 CASH = {"income":"实收", "expense":"实付", "internal":"内部调拨"}
 CURRENCIES = {"人民币":"CNY", "元":"CNY", "RMB":"CNY", "CNY":"CNY", "USD":"USD", "美元":"USD", "HKD":"HKD", "港元":"HKD"}
+CAP_BEFORE = re.compile(r"(?:上限|限额|最高(?:金额|额度)|(?:不(?:得|应)?超过|不得高于|不高于|最多))(?:暂定|设定|控制)?(?:为|是|在)?\s*[:：]?\s*$")
+CAP_AFTER = re.compile(r"^\s*(?:为|作为)(?:投资|认购|出资|合同)?(?:金额|额度)?上限")
 NEGATION = re.compile(r"尚未|未(?:曾|实际|能|收|付|到账|支付|确认)|拟(?:于|收|付|投资)|计划支付|预计|应付|约定支付")
 LABEL = re.compile(r"(?:^|[。;；，,\s（(《])(?:信托产品(?:全称|名称)|信托计划(?:全称|名称)|产品(?:全称|名称))\s*[:：]\s*([^。；;\n，,()（）《》]{2,100})")
 NAME = re.compile(r'[“《「"]([^“”《》「」"。：；，,\n]{2,80}?(?:集合资金信托计划|单一资金信托计划|资金信托计划|信托计划)(?:[（(]第?[^（）()]{1,12}期[)）])?)(?=[”》」"]|之[^。]{0,24}合同|信托合同)')
@@ -51,6 +54,12 @@ KIND_RX = [(kind,label,re.compile(expr)) for kind,label,expr in AMOUNT_KINDS]
 
 
 def init(db):
+    project_facts.init(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS product_alias_reviews(
+        project TEXT, target TEXT, alias TEXT, basis TEXT, actor TEXT, reason TEXT, at TEXT,
+        undoneBy TEXT, undoneAt TEXT, undoReason TEXT, id INTEGER PRIMARY KEY)""")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS product_current_alias
+                  ON product_alias_reviews(project,alias) WHERE undoneAt IS NULL""")
     db.execute("""CREATE TABLE IF NOT EXISTS discovery_versions (
         project TEXT NOT NULL, fileId TEXT NOT NULL, etag TEXT NOT NULL, format INTEGER NOT NULL,
         state TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}', error TEXT NOT NULL DEFAULT '',
@@ -109,6 +118,19 @@ def _amount(value, factor=1):
 def _attr(text, label):
     vals={m[1].strip() for m in re.finditer(r"(?:"+label+r")\s*[:：]\s*"+TERM,text)}
     return vals.pop() if len(vals)==1 else ""
+
+
+def _contract_basis(fact):
+    """Classify the cited monetary expression; a product-wide limit gives no allocation to a target."""
+    for source in fact["sources"]:
+        quote=source["quote"]
+        for match in MONEY.finditer(quote):
+            currency=CURRENCIES.get(match["currency"] or match["end"])
+            value=_amount(match["number"],{"万":10000,"亿":10**8,"":1}[match["unit"]])
+            if value==fact["amount"] and currency==fact["currency"] and (
+                    CAP_BEFORE.search(quote[:match.start()]) or CAP_AFTER.match(quote[match.end():])):
+                return "ceiling"
+    return "unknown"
 
 
 def _asset_context(seg):
@@ -178,11 +200,14 @@ def _grid(name, segments):
                         date=when,amount=amount,currency=cur,reference=vals.get("reference",""),product=vals.get("product",""))
 
 
-def extract(name,body):
-    warnings=[]
-    cells=name.lower().endswith((".xlsx",".csv"))
-    seg=analysis._segments(name,body,warnings=warnings,cell_locations=cells)
-    result={"products":[],"accounts":[],"facts":[],"mentions":[],"supplements":[],"warnings":warnings}
+def extract(name,body,previous=None):
+    return discovery_pages.read(name,body,previous or {},lambda seg:_extract(name,seg))
+
+
+def _extract(name,seg):
+    cells=name.lower().endswith((".xlsx",".xls",".csv"))
+    result={"products":[],"accounts":[],"facts":[],"mentions":[],"supplements":[],"warnings":[]}
+    result["fields"]=project_facts.extract(seg,_date,MONEY,_amount,CURRENCIES)
     facts=result["facts"]
     if cells:
         result["table"]=True
@@ -207,22 +232,33 @@ def extract(name,body):
     for loc,line in seg.items():
         for m in [*LABEL.finditer(line),*NAME.finditer(line)]:
             val=m[1].strip(" ”“《》")
+            inline=re.search(r"[（(](第?[一二三四五六七八九十百零〇\dA-Z]+期)[）)]$",val)
+            if inline:
+                val=val[:inline.start()].rstrip()
             phase=PHASE.match(line[m.end():])
-            own_term=phase[1] if phase else term
+            own_term=inline[1] if inline else phase[1] if phase else term
             if val and not any(x["name"]==val and x["term"]==own_term for x in result["products"]):
                 result["products"].append(dict(name=val,location=loc,quote=line[:1400],issuer=issuer,code=code,term=own_term))
     named=list({p["name"] for p in result["products"]})
     if len(named)>1:
         for p in result["products"]:
-            p.update(issuer="",code="",term="")
+            p.update(issuer="",code="")
+            if term and term not in p["quote"]:
+                p["term"]=""
     for p in result["products"]:
         p["identitySources"]=[dict(location=loc,quote=line[:1400])
                 for loc,line in seg.items() if loc!=p["location"] and
                 ((p["issuer"] and p["issuer"] in line and re.search(r"受托|管理人名称",line)) or
                  (p["code"] and p["code"] in line and re.search(r"登记编码|产品(?:代码|编号)",line)) or
                  (p["term"] and p["term"] in line and "期次" in line))]
-    doc_product=named[0] if len(named)==1 else ""
+    doc_product=named[0] if len(result["products"])==1 else ""
     asset,owner,valuation_date=_asset_context(seg)
+    parties=defaultdict(list)
+    for loc,line in seg.items():
+        for m in re.finditer(r"(融资方|担保方|被投资企业|抵押物|质押物)(?:的)?(统一社会信用代码|权证编号)\s*[：:]\s*([A-Za-z0-9-]{4,40})",line):
+            role={"融资方":"融资","担保方":"担保","被投资企业":"股权"}.get(m[1],m[1])
+            if (m[2]=="统一社会信用代码" and len(m[3])==18) or (m[2]=="权证编号" and role in ("抵押物","质押物")):
+                parties[role].append((m[3].upper(),dict(location=loc,quote=line[:1400])))
     # Only explicit account ownership may assign another file to this product.
     for loc,line in seg.items():
         account=re.search(r"(?:项目账户|产品账户|信托账户)\s*[:：]\s*"+ACCT,line)
@@ -278,18 +314,25 @@ def extract(name,body):
                 facts.append(_fact("gap",gap_label,loc,line,product=local_product or doc_product,date=when if is_deadline else ""))
             if is_deadline:
                 facts.append(_fact("due","办理期限",loc,line,product=local_product or doc_product,date=when))
-            for role,expr in (("受托管理",r"受托人(?:名称)?|受托机构(?:名称)?|受托管理人"),("融资",r"融资方|融资主体"),("担保",r"担保方|担保人"),("受益权转让",r"受让人|受让方"),("约定投向",r"投资标的|投资项目|收款计划")):
+            for role,expr in (("受托管理",r"受托人(?:名称)?|受托机构(?:名称)?|受托管理人"),("融资",r"融资方|融资主体"),("担保",r"担保方|担保人"),("受益权转让",r"受让人|受让方"),("约定投向",r"投资标的|投资项目|收款计划"),("抵押物",r"抵押物(?:名称)?"),("质押物",r"质押物(?:名称)?"),("股权",r"持股企业|被投资企业"),("财产",r"资产名称|处置标的")):
                 entity=_attr(part,expr)
-                if entity and doc_product:
+                if entity and (doc_product or role in ("抵押物","质押物","股权","财产")) and not (
+                        role in ("财产","抵押物","质押物") and owner[0]=="公司固有"):
                     facts.append(_fact("relation",role,loc,line,product=doc_product,subject=doc_product,target=entity))
-            if not re.search(r"尚未|未曾|未成交|拟|可能|预计|计划|待确认|若|如(?:果|未)",part):
+            if not re.search(r"尚未|未曾|未成交|未中止|拟|可能|预计|计划|待确认|若|如(?:果|未)",part):
                 stage=next((label for label,pattern in (("已挂牌","已挂牌"),("已流拍","(?:已|本次)流拍"),
+                            ("已中止",r"(?:已|本次|公告)中止(?:拍卖|挂牌)?|拍卖中止"),
                             ("公告拍卖","已发布.{0,12}拍卖公告"),("已成交","已成交|已签署成交确认书"))
                            if re.search(pattern,part)),None)
                 if stage:
                     facts.append(_fact("disposal",stage,loc,line,subject=asset[0],ownership=owner[0],
                                  product=local_product or doc_product,date=when,
                                  context=[{"location":l,"quote":q} for _,l,q in (owner,asset) if l]))
+    for role,items in parties.items():
+        related=[f for f in facts if f["kind"]=="relation" and f["label"]==role]
+        if len({f.get("target") for f in related})==1 and len({i[0] for i in items})==1:
+            for f in related:
+                f.update(reference=items[0][0],context=[items[0][1]])
     # Multi-line receipts must describe exactly one transaction and a single, definite paid amount.
     # Never combine evidence across pages or receipts.
     units=defaultdict(list)
@@ -325,8 +368,24 @@ def _keys(project,meta):
 def sync(db, project, cloud, catalog=None, *, limit=8):
     """Claim bounded work and commit each version independently; interrupted leases expire."""
     rows=cloud.list_files() if catalog is None else (catalog.values() if isinstance(catalog,dict) else catalog)
-    done=0
+    # 优先让新材料进入首轮。长扫描件按下次可重试时间排队，每轮只读尚未完成的页。
+    # 快照仅用于调度。下方的原子租约、重新验权和版本验证仍是提交条件。
+    now=time.time()
+    versions={(fid,etag):(state,retry) for fid,etag,state,retry in db.execute(
+        "SELECT fileId,etag,state,retryAt FROM discovery_versions WHERE project=? AND format=?",
+        (project,FORMAT))}
+    fresh,retries=[],[]
     for meta in rows:
+        old=versions.get((meta["id"],meta["etag"]))
+        if not old:
+            fresh.append(meta)
+        elif old[0] in ("processing","retry") and old[1]<=now:
+            retries.append((old[1],meta))
+    queue=[meta for _,meta in sorted(retries,key=lambda x:x[0])]
+    # 给上轮中断的长卷保留一部分名额，避免连续上传时一直无法继续。
+    cut=max(1,limit*3//4)
+    done=0
+    for meta in fresh[:cut]+queue+fresh[cut:]:
         if done>=limit:
             break
         keys=_keys(project,meta)
@@ -342,17 +401,35 @@ def sync(db, project, cloud, catalog=None, *, limit=8):
             continue
         state,err,retry,payload="ready","",0,{}
         try:
-            bound=size_limit(meta["name"])
+            bound=discovery_pages.size_limit(meta["name"])
             if meta.get("size",0)>bound:
                 raise analysis.AnalysisError("原件超过本地取文上限，请拆分文件。",413)
             with cloud.download(meta["id"],meta["etag"]) as stream:
                 body=stream.read(bound+1)
-            payload=extract(meta["name"],body)
+            previous=db.execute("""SELECT payload FROM discovery_versions
+                WHERE project=? AND fileId=? AND etag=? AND format=?""",keys).fetchone()
+            payload=extract(meta["name"],body,json.loads(previous[0]))
+            if payload.get("coverage",{}).get("pending"):
+                state,retry="retry",time.time()+2
+            # The service account may lose access while OCR is running.
+            if hasattr(type(cloud),"check_read"):
+                # 查询目录中的原始标识。委托人和重名交件使用独立存储名，显示名不参与云盘寻址。
+                current=cloud.check_read(meta["id"])
+            elif hasattr(type(cloud),"check_listed"):
+                current=cloud.check_listed(meta)
+            else:
+                current=next((f for f in cloud.list_files() if f["id"]==meta["id"]),None)
+            if not current or current["etag"]!=meta["etag"]:
+                raise ApiError(409,"已换版")
         except analysis.AnalysisError as exc:
             state,err="failed",str(exc)
         except (ApiError,business.BusinessError,OSError,TimeoutError) as exc:
-            state,err,retry="retry","原件暂不可读，稍后重试。",now+90
+            state,err,retry,payload="retry","原件暂不可读，稍后重试。",now+90,{}
         with business._transaction(db,True):
+            from case_catalog import scope_files
+            scope=scope_files(db,project)
+            if scope is not None and meta["id"] not in scope:
+                state,err,retry,payload="retry","原件已移出项目。",now+90,{}
             db.execute("""UPDATE discovery_versions SET state=?,payload=?,error=?,retryAt=?,token=''
                 WHERE project=? AND fileId=? AND etag=? AND format=? AND token=?""",
                 (state,json.dumps(payload,ensure_ascii=False),err,retry,*keys,token))
@@ -382,15 +459,25 @@ def _unique(seq):
 def _docs(db,project,files,allowed_models):
     docs={}
     listing=[]
+    restricted=set()
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='intake_approved'").fetchone():
+        restricted={tuple(r) for r in db.execute(
+            "SELECT file,etag FROM intake_approved WHERE project=? AND review='masked'",(project,))}
+    blocked=set()
     for fid,meta in files.items():
         row=db.execute("""SELECT state,payload,error FROM discovery_versions WHERE project=? AND fileId=? AND etag=?
                           AND format=?""",_keys(project,meta)).fetchone()
         status,data,err=row if row else ("pending","{}","")
         data=json.loads(data)
-        record=dict(fileId=fid,etag=meta["etag"],name=meta["name"],status=status,error=err,warnings=data.get("warnings",[]))
+        record=dict(fileId=fid,etag=meta["etag"],name=meta["name"],status=status,error=err,
+                    coverage=data.get("coverage"),warnings=data.get("warnings",[]))
         if meta.get("displayPath"):
             record["path"]=meta["displayPath"]
         listing.append(record)
+        if (fid,meta["etag"]) in restricted or (data.get("coverage") or {}).get("restricted"):
+            record.update(status="restricted",coverage={"restricted":True},warnings=[],error="")
+            blocked.add(fid)
+            continue
         if status=="ready":
             docs[fid]=data
         for model in (allowed_models or {}).get((fid,meta["etag"]),()):
@@ -401,6 +488,8 @@ def _docs(db,project,files,allowed_models):
                 extra=json.loads(extra[0])
                 for field in ("facts","products"):
                     d.setdefault(field,[]).extend(extra.get(field,[]))
+    from case_catalog import add_product_sources
+    add_product_sources(db, project, {k:v for k,v in files.items() if k not in blocked}, docs)
     return docs,listing
 
 
@@ -429,7 +518,10 @@ def _catalog(project,docs,files):
             ambiguous=any(len(part)>1 for part in parts)
             # Ambiguous short names are visible as a separate identity awaiting human review.
             key=tuple(next(iter(part),"") for part in parts) if not ambiguous else signature
-            pid=_id(project,"product",name,key)
+            # 同名时以期次区分。补齐发行人、登记编码不会给唯一产品换号。
+            same_term={s for s in identities if s[2]==key[2]}
+            split=any(len({s[i] for s in same_term if s[i]})>1 for i in (0,1))
+            pid=_id(project,"product",name,key if split else ("","",key[2]))
             prod=products.setdefault(pid,dict(id=pid,name=p["name"],sources=[],issuer="",code="",term="",ambiguous=ambiguous))
             prod["ambiguous"] |= ambiguous
             for prop in ("issuer","code","term"):
@@ -447,10 +539,65 @@ def _support_ids(product):
     return sorted(_id(s["fileId"],s["etag"],s["location"],s["quote"]) for s in product["sources"])
 
 
+def _alias_basis(product):
+    return _id(product["id"],_identity(product),_support_ids(product))
+
+
+def _apply_aliases(db,project,products,declared):
+    for target,alias,basis,reason,actor,at in db.execute(
+            "SELECT target,alias,basis,reason,actor,at FROM product_alias_reviews WHERE project=? AND undoneAt IS NULL",(project,)):
+        if target not in products or alias not in products:
+            continue
+        main,other=products[target],products[alias]
+        left,right=json.loads(basis)
+        if (main["ambiguous"] or other["ambiguous"] or not _compatible(_identity(main),_identity(other))
+                or not set(left)<=set(_support_ids(main)) or not set(right)<=set(_support_ids(other))):
+            continue
+        main.setdefault("aliases",[]).append(dict(id=alias,name=other["name"],reason=reason,actor=actor,at=at))
+        main["sources"]=_unique(main["sources"]+other["sources"])
+        for ids in declared.values():
+            if alias in ids:
+                ids.remove(alias)
+                ids.add(target)
+        del products[alias]
+
+
+def revise_alias(db,project,products,actor,data):
+    main=products.get(business._string(data.get("productId"),"主产品",100,True))
+    alias=business._string(data.get("aliasId"),"待核产品",100,True)
+    reason=business._string(data.get("reason"),"核对依据",500,True)
+    if not main or main["ambiguous"] or data.get("expected")!=_alias_basis(main) or main["id"]==alias:
+        raise business.BusinessError(409,"产品或依据已变化，请刷新")
+    target=main["id"]
+    now=business._now()
+    if data.get("action")=="merge-alias":
+        other=products.get(alias)
+        if (not other or other["ambiguous"] or other.get("aliases") or data.get("other")!=_alias_basis(other)
+                or not _compatible(_identity(main),_identity(other))):
+            raise business.BusinessError(409,"产品期次、代码、发行人或版本有冲突，请先核实")
+        if db.execute("""SELECT 1 FROM product_alias_reviews WHERE project=? AND undoneAt IS NULL
+                          AND (alias IN (?,?) OR target=?)""",(project,target,alias,alias)).fetchone():
+            raise business.BusinessError(409,"已有别名决定，请先复核原归属")
+        support=json.dumps([_support_ids(main),_support_ids(other)])
+        db.execute("""INSERT INTO product_alias_reviews(project,target,alias,basis,actor,reason,at)
+                   VALUES(?,?,?,?,?,?,?)""",(project,target,alias,support,actor,reason,now))
+    else:
+        if not any(a["id"]==alias for a in main.get("aliases",[])):
+            raise business.BusinessError(409,"别名或依据已变化")
+        db.execute("""UPDATE product_alias_reviews SET undoneBy=?,undoneAt=?,undoReason=? WHERE
+            project=? AND target=? AND alias=? AND undoneAt IS NULL""",(actor,now,reason,project,target,alias))
+    db.execute("""UPDATE asset_public_jobs SET enabled=0,state='stale',revision=revision+1,
+                  terms='[]',result='{}',lease='',checkedAt='' WHERE project=? AND product IN (?,?)""",
+               (project,target,alias))
+    return {"ok":True}
+
+
 def _build_facts(docs,files,products,declared,attributions):
     by_name=defaultdict(set)
     for pid,p in products.items():
         by_name[_norm(p["name"])].add(pid)
+        for alias in p.get("aliases",[]):
+            by_name[_norm(alias["name"])].add(pid)
     accounts=defaultdict(lambda:defaultdict(list))
     for fid,doc in docs.items():
         for a in doc.get("accounts",[]):
@@ -531,13 +678,16 @@ def _build_facts(docs,files,products,declared,attributions):
     return list(grouped.values())
 
 
-def snapshot(db,project,files,*,allowed_models=None,_include_bindings=False):
+def snapshot(db,project,files,*,allowed_models=None,_include_bindings=False,include_fields=False):
     """Only versions present in the caller's fresh, access-filtered cloud directory contribute."""
     models=defaultdict(list)
     for fid,etag,model in (allowed_models or ()):
         models[(fid,etag)].append(model)
     docs,listing=_docs(db,project,files,models)
     products,declared=_catalog(project,docs,files)
+    _apply_aliases(db,project,products,declared)
+    for product in products.values():
+        product["identityVersion"]=_alias_basis(product)
     attrs={r[0]:r[1:] for r in db.execute(
         "SELECT binding,product,support,reason,actor,at FROM discovery_attributions WHERE project=?",(project,))}
     facts=_build_facts(docs,files,products,declared,attrs)
@@ -549,8 +699,14 @@ def snapshot(db,project,files,*,allowed_models=None,_include_bindings=False):
             del f["_bindings"]
         f["sources"]=_unique(f["sources"])
         f["attributionSources"]=_unique(f["attributionSources"])
+        if f["kind"]=="relation":
+            # 名称相同不能证明是同一主体。无角色对应编号的关系按证据来源分开。
+            f["targetKey"]=_id(project,f["label"],_norm(f["target"]),f["reference"] or
+                                (f["sources"][0]["fileId"],f["sources"][0]["etag"]))
         origins=sorted((s["fileId"],s["etag"],s["location"],s["quote"]) for s in f["sources"]+f["attributionSources"])
         f["id"]=_id(project,origins,*[f[k] for k in ("kind","label","productId","amount","currency","date","subject","target","reference")])
+        if f["kind"]=="contract" and f["amount"]:
+            f["amountBasis"]=_contract_basis(f)
         choice,actor,at=decisions.get(f["id"],("candidate","",None))
         f.update(status=choice,reviewedBy=actor,reviewedAt=at)
         if f["kind"] in CASH and choice!="rejected":
@@ -562,7 +718,27 @@ def snapshot(db,project,files,*,allowed_models=None,_include_bindings=False):
         if len(group)>1:
             for f in group:
                 f["status"]="conflict"
-    return dict(products=sorted(products.values(),key=lambda p:(p["name"],p["id"])),facts=facts,files=listing,
+    fields=project_facts.visible(db,project,docs,files,products,declared,facts,_source,_id) if include_fields else []
+    # A rejected identification must not remain selectable in the money, alert or
+    # research APIs. Retain its review row so the team can inspect and undo it.
+    # Independent transactions keep their own evidence and lose only the attribution.
+    if products and db.execute("SELECT 1 FROM project_fact_reviews WHERE project=? LIMIT 1",(project,)).fetchone():
+        reviews=fields if include_fields else project_facts.visible(
+            db,project,{},files,products,{},[],_source,_id)
+        excluded={f["productId"] for f in reviews if f["category"]=="产品期次" and f["status"]=="rejected"}
+        for pid in excluded:
+            products.pop(pid,None)
+        for f in facts:
+            if f["productId"] in excluded:
+                f.update(productId="",attributionBlocked=True)
+                if f["status"]=="confirmed":
+                    f["status"]="candidate"
+        for field in fields:
+            if field["category"]!="产品期次" and field["productId"] in excluded:
+                field["productId"]=""
+                if field["status"] in ("confirmed","corrected"):
+                    field["status"]="recheck"
+    return dict(products=sorted(products.values(),key=lambda p:(p["name"],p["id"])),facts=facts,files=listing,fields=fields,
                 unassigned=sum(not f["productId"] and f["ownership"]!="公司固有" for f in facts))
 
 

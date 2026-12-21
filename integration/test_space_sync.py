@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from io import BytesIO
 import json
 import os
@@ -124,9 +124,9 @@ class SpaceSyncTest(unittest.TestCase):
             self.assertTrue(sync.training_project(self.db,self.project))
             self.assertFalse(sync.training_scope(self.project,"another-space"))
             self.assertFalse(sync.training_scope("P-other",SID))
-            self.route("space-bindings",{"id":self.bid,"accountingEntity":" 岚浦供应 "})
+            self.route("space-bindings",{"id":self.bid,"accountingEntity":" 示例供应 "})
             self.drain()
-            self.assertEqual(self.history[-1]["accountingEntity"],"岚浦供应")
+            self.assertEqual(self.history[-1]["accountingEntity"],"示例供应")
             self.route("space-sync",{"id":self.bid,"reanalyze":True})
             self.drain()
             self.assertEqual(len(self.history),3)
@@ -209,7 +209,7 @@ class SpaceSyncTest(unittest.TestCase):
     def test_concurrent_claim_version_change_and_midflight_pause(self):
         self.bind(True)
         def changing(cloud,user,source):
-            with sqlite3.connect(self.dbpath) as other:
+            with closing(sqlite3.connect(self.dbpath)) as other, other:
                 self.assertEqual(sync.schedule_ids(other,ADMIN["id"]),[])
                 sync.tick(other,cloud,user,self.bid,lambda *_:self.fail("双领"),self.commit)
             self.cloud.nodes[source["path"]] = (source["fileId"],'"changed"',50)

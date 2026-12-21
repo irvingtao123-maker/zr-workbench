@@ -189,6 +189,7 @@ class Cloud:
 def init_db():
     Path(DATABASE).parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(DATABASE)) as db:
+        db.row_factory = sqlite3.Row
         db.execute("PRAGMA journal_mode=WAL")
         business.init(db)
         db.execute("""CREATE TABLE IF NOT EXISTS project_files(
@@ -205,6 +206,10 @@ def init_db():
         ai_drafts.init(db)
         from managed_space import init as init_file_access
         init_file_access(db)
+        import case_catalog, claim_progress, asset_parity
+        asset_parity.init(db)
+        case_catalog.init(db)
+        claim_progress.init(db)
         import case_nodes
         case_nodes.init(db)
         import project_journal
@@ -212,6 +217,7 @@ def init_db():
         import investigation, reconciliation, deliveries, model_permissions, asset_agent, folder_extraction
         for module in (investigation, reconciliation, deliveries, model_permissions, asset_agent, folder_extraction):
             module.init(db)
+        case_catalog.seed_progress(db)
         db.commit()
 
 
@@ -365,6 +371,8 @@ class Handler(BaseHTTPRequestHandler):
         return Cloud(auth[7:].strip())
 
     def write_json(self, status, data):
+        import case_redact
+        data = case_redact.response_payload(data, self._case_output, self._case_projects)
         body = json.dumps(data, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -375,7 +383,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def dispatch(self):
-        import managed_space
+        import managed_space, case_redact
+        self._case_output, self._case_projects = False, frozenset()
         url = urlsplit(self.path)
         operation = url.path.removeprefix(API)
         methods = {"records": ("GET", "POST"), "source": ("GET",), "task": ("POST",), "analyze": ("POST",),
@@ -386,6 +395,10 @@ class Handler(BaseHTTPRequestHandler):
         methods["service-config"] = ("GET",)
         methods.update({"journal": ("GET", "POST"), "overview": ("GET", "POST")})
         methods["case-nodes"] = ("GET", "POST")
+        methods["file-archive"] = ("GET", "POST")
+        methods["case-catalog"] = ("GET",)
+        methods["asset-parity"] = ("GET", "POST")
+        methods["claim-progress"] = ("GET", "POST")
         for route in ("investigation", "reconciliation", "deliveries", "model-permissions", "asset-agent", "folder-extraction"):
             methods[route] = ("GET","POST")
         if not url.path.startswith(API) or (operation not in business_routes and self.command not in methods.get(operation, ())):
@@ -396,6 +409,8 @@ class Handler(BaseHTTPRequestHandler):
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
             if operation in managed_space.ROUTES:
+                pid = parse_qs(url.query, keep_blank_values=True).get("projectId", [""])[0]
+                self._case_output, self._case_projects = case_redact.response_scope(db,user,operation,pid)
                 return managed_space.handle(self, operation, url, db, user)
             if self.command == "POST":
                 size = self.headers.get("Content-Length", "")
@@ -412,11 +427,16 @@ class Handler(BaseHTTPRequestHandler):
                 if any(len(v) != 1 for v in params.values()):
                     raise ApiError(400, "查询参数重复")
                 data = {k: v[0] for k, v in params.items()}
+            self._case_output, self._case_projects = case_redact.response_scope(db,user,operation,data.get("projectId"))
             if operation in {"investigation", "reconciliation", "deliveries", "model-permissions", "asset-agent", "folder-extraction"}:
                 import investigation, reconciliation, deliveries, model_permissions, asset_agent, folder_extraction
                 module = {"investigation":investigation, "reconciliation":reconciliation,
                           "deliveries":deliveries, "model-permissions":model_permissions, "asset-agent":asset_agent, "folder-extraction":folder_extraction}[operation]
                 result = module.dispatch(db, user, self.command, data)
+            elif operation in ("file-archive","case-catalog","claim-progress","asset-parity"):
+                import file_classification, case_catalog, claim_progress, asset_parity
+                module = {"file-archive":file_classification,"case-catalog":case_catalog,"claim-progress":claim_progress,"asset-parity":asset_parity}[operation]
+                result = module.dispatch(db,user,self.command,data)
             elif operation == "case-nodes":
                 import case_nodes
                 result = case_nodes.dispatch(db, user, self.command, data)
@@ -444,12 +464,15 @@ class Handler(BaseHTTPRequestHandler):
             elif operation == "ai-adopt":
                 result = ai_drafts.adopt(db,cloud,user,data)
             elif operation in business_routes:
+                history=operation=="entries" and self.command=="GET" and data.pop("caseHistory","")=="1"
                 result = business.dispatch(db, user, operation, self.command, data)
                 if operation == "entries" and self.command == "GET":
-                    result["entries"] = ai_drafts.with_evidence(db,cloud,user,data,result["entries"])
+                    result["entries"] = ai_drafts.with_evidence(db,cloud,user,data,result["entries"],historical=history)
                 if operation == "projects":
+                    from case_catalog import enabled as case_enabled
                     projects = result["projects"] if "projects" in result else [result["project"]]
                     for project in projects:
+                        project["caseWorkbench"] = case_enabled(db,project["id"])
                         project["training"] = space_sync.training_project(db,project["id"])
                         project["managedFiles"] = project["id"] == os.getenv("WORKBENCH_MANAGED_PROJECT") or bool(
                             db.execute("SELECT 1 FROM sync_bindings WHERE projectId=? AND id LIKE 'managed-%'",
@@ -504,10 +527,11 @@ class Handler(BaseHTTPRequestHandler):
                 with cloud.download(file_id, meta["etag"]) as response:
                     business.require_project(db, user, project)
                     managed_space.require_reference(db, user, project,file_id)
+                    name = case_redact.display_text(meta["name"]) if self._case_output else meta["name"]
                     self.send_response(200)
                     self.send_header("Content-Type", "application/octet-stream")
                     self.send_header("X-Content-Type-Options", "nosniff")
-                    self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(meta["name"], safe=""))
+                    self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(name, safe=""))
                     self.send_header("Cache-Control", "private, no-store")
                     length = response.getheader("Content-Length", "")
                     if length.isdigit():

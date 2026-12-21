@@ -1,0 +1,442 @@
+[
+  {
+    "id": "M11",
+    "phase": "s1",
+    "name": "委托范围登记",
+    "criterion": "核对委托主体、代理事项及授权边界。",
+    "steps": [
+      {
+        "id": "scope-identity",
+        "title": "核对委托身份",
+        "action": "逐笔核对委托人以何种身份主张权利；受让份额另查受让依据。",
+        "evidence": "委托合同、持有或受让凭证",
+        "trigger": ""
+      },
+      {
+        "id": "scope-compare",
+        "title": "对照既有诉讼与申报范围",
+        "action": "将起诉对象、请求和金额与本次申报逐项对照，列出重合或待确认之处。",
+        "evidence": "诉讼文书、申报说明及对照记录",
+        "trigger": ""
+      },
+      {
+        "id": "scope-mandate",
+        "title": "确认受托事项",
+        "action": "与委托人核对申报、参会、表决或另行主张分别由谁办理。",
+        "evidence": "委托合同及确认记录",
+        "trigger": ""
+      }
+    ]
+  },
+  {
+    "id": "M12",
+    "phase": "s1",
+    "name": "授权资料交接",
+    "criterion": "核对授权书、交件人、接收人和移交日期。",
+    "steps": [
+      {
+        "id": "authority-review",
+        "title": "检查代理权限",
+        "action": "对照事项查签署主体、代理人、授权范围和期限。",
+        "evidence": "签署的授权委托书",
+        "trigger": ""
+      },
+      {
+        "id": "authority-sign",
+        "title": "补签所缺授权",
+        "action": "写清需补签哪份文件、对应事项及签回方式。",
+        "evidence": "授权缺项记录、签回文件",
+        "trigger": "经办人核实授权缺项"
+      },
+      {
+        "id": "authority-handover",
+        "title": "登记签章件交接",
+        "action": "记录文件版本、交件人、收件人和交接日。",
+        "evidence": "签章件及交接清单",
+        "trigger": ""
+      }
+    ]
+  },
+  {
+    "id": "M13",
+    "phase": "s1",
+    "name": "经办人与协作分工",
+    "criterion": "明确主办、协办、复核及委托人配合事项。",
+    "steps": [
+      {
+        "id": "team-roles",
+        "title": "分派经办和复核",
+        "action": "登记律师团队中谁负责材料、数字核对和法律复核。",
+        "evidence": "项目分工记录",
+        "trigger": ""
+      },
+      {
+        "id": "team-contact",
+        "title": "核对客户联系人",
+        "action": "记录谁可以接收通报、提供材料或作出决定。",
+        "evidence": "委托人确认的联系及授权记录",
+        "trigger": ""
+      },
+      {
+        "id": "team-handover",
+        "title": "交接未结事项",
+        "action": "逐项交代正在等谁、已取得哪些原件和下一次跟进安排。",
+        "evidence": "交接记录及未办清单",
+        "trigger": "项目更换经办人"
+      }
+    ]
+  },
+  {
+    "id": "M21",
+    "phase": "s2",
+    "name": "首轮原件建档",
+    "criterion": "按资料包、接收批次和原目录核对文件。",
+    "steps": [
+      {
+        "id": "intake-batch",
+        "title": "登记接收批次",
+        "action": "记录谁在何日交来哪个资料包，保留原目录和文件名。",
+        "evidence": "收件记录、文件清单",
+        "trigger": ""
+      },
+      {
+        "id": "intake-check",
+        "title": "清点可读原件",
+        "action": "逐份核对页数、签章及可读性，标记缺页和重复版本。",
+        "evidence": "原件、缺页或版本记录",
+        "trigger": ""
+      },
+      {
+        "id": "intake-request",
+        "title": "向交件人补取缺件",
+        "action": "指出缺哪一页或哪个版本，记录请求和实际收到的补件。",
+        "evidence": "补件清单与交接记录",
+        "trigger": "清点后发现具体材料缺口"
+      }
+    ]
+  },
+  {
+    "id": "M22",
+    "phase": "s2",
+    "name": "产品与底层标的对照",
+    "criterion": "核对合同约定与原件披露的标的，未披露部分留待补证。",
+    "steps": [
+      {
+        "id": "product-position",
+        "title": "把材料对应到申报笔次",
+        "action": "逐笔关联认购或受让文件、持仓记录、付款与兑付凭证。",
+        "evidence": "产品期类、原表序号及相应原件",
+        "trigger": ""
+      },
+      {
+        "id": "product-contract",
+        "title": "定位合同约定的投向",
+        "action": "摘取投资范围和约定标的，保留条款、版本和出处。",
+        "evidence": "合同或说明书条款",
+        "trigger": ""
+      },
+      {
+        "id": "product-transfer",
+        "title": "核实实际资金去向",
+        "action": "按凭证核对交易双方、日期、金额和直接去向，标明仍缺的下一段依据。",
+        "evidence": "银行流水、回单或正式披露",
+        "trigger": "取得可定位到账户或交易的凭据"
+      }
+    ]
+  },
+  {
+    "id": "M23",
+    "phase": "s2",
+    "name": "资料索引归档",
+    "criterion": "保留原件路径、版本、引用位置及材料缺口。",
+    "steps": [
+      {
+        "id": "index-references",
+        "title": "建立证据索引",
+        "action": "为每项申报事实登记可打开的原件、表号和笔次。",
+        "evidence": "证据目录及原文位置",
+        "trigger": ""
+      },
+      {
+        "id": "index-versions",
+        "title": "区分原始、修订和提交版本",
+        "action": "核对同名文件的形成日期、修订来源及正式采用版本。",
+        "evidence": "版本对照记录",
+        "trigger": ""
+      },
+      {
+        "id": "index-gaps",
+        "title": "交接未核材料",
+        "action": "列明待补什么、向谁补和由谁继续跟进。",
+        "evidence": "缺件清单及经办记录",
+        "trigger": ""
+      }
+    ]
+  },
+  {
+    "id": "claim-filing",
+    "phase": "s3",
+    "name": "申报与提交凭证",
+    "criterion": "核对申报金额、正式提交件和收件回执。",
+    "steps": [
+      {
+        "id": "filing-request",
+        "title": "补取实际提交材料及回执",
+        "action": "向申报团队核实提交渠道，补取提交版、附件清单和平台回执或其他可核验的提交记录。",
+        "evidence": "提交材料、附件目录及收件凭证",
+        "trigger": ""
+      },
+      {
+        "id": "filing-reconcile",
+        "title": "核对申报金额与版本",
+        "action": "按原表序号核对本金、利息、费用及实际提交版本，保留差异和采用口径。",
+        "evidence": "金额说明书、逐笔核对和版本记录",
+        "trigger": ""
+      },
+      {
+        "id": "filing-proof",
+        "title": "登记正式递交记录",
+        "action": "按提交凭证录入实际递交日、经办人、平台记录及对应文件版本。",
+        "evidence": "申报回执或可核验的提交凭证",
+        "trigger": "已取得可核对的递交凭据"
+      }
+    ]
+  },
+  {
+    "id": "claim-feedback",
+    "phase": "s3",
+    "name": "审查与补正",
+    "criterion": "收到审查反馈后核对金额、补正要求及期限。",
+    "steps": [
+      {
+        "id": "feedback-check",
+        "title": "核实审查或补正反馈",
+        "action": "向实际经办团队核实是否收到反馈，记下核实日期、联系人及回复。",
+        "evidence": "往来记录或办理说明",
+        "trigger": ""
+      },
+      {
+        "id": "feedback-notice",
+        "title": "登记补正通知",
+        "action": "记录实际收件日、所涉笔次、缺失事项及文书列明的要求。经办律师核定期限。",
+        "evidence": "补正通知或正式反馈",
+        "trigger": "收到补正要求"
+      },
+      {
+        "id": "feedback-supplement",
+        "title": "提交补正材料",
+        "action": "逐项对应通知要求，留存补正版本、实际交件日期和提交结果。",
+        "evidence": "补正清单、提交件与交件凭证",
+        "trigger": "已明确需补正的事项"
+      },
+      {
+        "id": "feedback-table",
+        "title": "逐项核对债权表",
+        "action": "按委托人和原申报笔次对照债权性质、申报额、审查额和差额理由。",
+        "evidence": "债权表或审查意见、原申报明细",
+        "trigger": "取得债权表或审查意见"
+      },
+      {
+        "id": "feedback-objection",
+        "title": "跟进异议",
+        "action": "核对理由及授权，由律师确认程序和起算依据，跟踪提交及答复。",
+        "evidence": "异议依据、提交记录及管理人答复",
+        "trigger": "经办律师确认有具体异议"
+      },
+      {
+        "id": "feedback-result",
+        "title": "登记法院确认结果",
+        "action": "按裁定或生效文书核对债权性质、确认金额及范围。",
+        "evidence": "法院裁定或相关生效文书",
+        "trigger": "收到对应确认文书"
+      }
+    ]
+  },
+  {
+    "id": "claim-meeting",
+    "phase": "s3",
+    "name": "债权人会议跟进",
+    "criterion": "取得会议通知后登记时间、议题及参会授权。",
+    "steps": [
+      {
+        "id": "meeting-check",
+        "title": "核实会议通知",
+        "action": "向经办团队核实通知是否已到，梳理本户申报情况和拟询问的问题。",
+        "evidence": "本次沟通记录及问题清单",
+        "trigger": ""
+      },
+      {
+        "id": "meeting-receive",
+        "title": "登记正式会议通知",
+        "action": "登记收件日、通知来源、参会方式；文书已明确开会日期时同步日历。",
+        "evidence": "法院或管理人的会议通知",
+        "trigger": "取得正式会议通知"
+      },
+      {
+        "id": "meeting-authority",
+        "title": "确认参会人和权限",
+        "action": "按通知核对参会方式、参会人、签到要求及委托书权限。如需客户补签，另行指派。",
+        "evidence": "会议通知、参会授权及确认记录",
+        "trigger": "收到会议通知"
+      },
+      {
+        "id": "meeting-agenda",
+        "title": "准备参会议题",
+        "action": "对照会议材料核对本户债权和待询事项，将需要客户决定的问题单列。",
+        "evidence": "通知、议程、债权表及拟询事项",
+        "trigger": "收到会议通知"
+      },
+      {
+        "id": "meeting-attend",
+        "title": "登记实际参会情况",
+        "action": "记录实际参会日期、人员、议题、核查情况和仍待答复的问题。",
+        "evidence": "参会记录、会议材料或会议纪要",
+        "trigger": "会议实际召开"
+      },
+      {
+        "id": "meeting-vote",
+        "title": "记录表决及授权",
+        "action": "逐项核对是否有表决权、代理权限及客户意见，保存实际投票结果。",
+        "evidence": "表决事项、授权依据与投票凭证",
+        "trigger": "会议有表决事项且本方有权表决"
+      },
+      {
+        "id": "meeting-report",
+        "title": "整理纪要并向客户报告",
+        "action": "整理与本户有关的结果及后续动作，经复核后按授权范围通报。",
+        "evidence": "会议纪要、客户通报及发送记录",
+        "trigger": "取得实际参会记录或会议材料形成结果"
+      }
+    ]
+  },
+  {
+    "id": "property-evidence",
+    "phase": "s3",
+    "name": "财产线索核查",
+    "criterion": "核对披露来源、权属及相关交易凭证。",
+    "steps": [
+      {
+        "id": "property-identify",
+        "title": "登记标的与披露来源",
+        "action": "按原文登记标的名称、归属说明和引用位置，区分信托项下与公司固有财产。",
+        "evidence": "财产报告、权属文件或原文线索",
+        "trigger": ""
+      },
+      {
+        "id": "property-value",
+        "title": "核对估值依据",
+        "action": "核对估值对象、基准日、评估方法和出具方。",
+        "evidence": "估值报告或正式披露",
+        "trigger": "取得估值材料"
+      },
+      {
+        "id": "property-sale",
+        "title": "核对处置安排",
+        "action": "从本户债权人立场核对处置标的、方案及披露价格。",
+        "evidence": "处置公告、方案或价格披露",
+        "trigger": "收到与该标的有关的处置文件"
+      },
+      {
+        "id": "property-question",
+        "title": "跟进处置疑问",
+        "action": "留存疑问依据，请律师确认是否以及向谁反映，跟踪答复。",
+        "evidence": "请示、书面意见及答复",
+        "trigger": "对具体处置事项有疑问"
+      }
+    ]
+  },
+  {
+    "id": "M41",
+    "phase": "s4",
+    "name": "阶段结论复核",
+    "criterion": "复核结论、原件引用及尚待核实事项。",
+    "steps": [
+      {
+        "id": "review-facts",
+        "title": "核对本期事实和金额",
+        "action": "逐项核对实际发生日、金额口径、原件位置及仍待核实的结论。",
+        "evidence": "本期进展、核对记录及原件",
+        "trigger": ""
+      },
+      {
+        "id": "review-sign",
+        "title": "留存复核意见",
+        "action": "写明哪些结论可对外使用，哪些须退回经办补证。",
+        "evidence": "复核记录及获准版本",
+        "trigger": ""
+      },
+      {
+        "id": "review-distribution",
+        "title": "核对本户分配安排",
+        "action": "核对分配依据、参与金额、收款安排及分次分配说明。",
+        "evidence": "正式分配方案或通知",
+        "trigger": "取得涉及本户的分配方案或通知"
+      },
+      {
+        "id": "review-payment",
+        "title": "核实实际到账",
+        "action": "按每笔收款凭证核对日期、金额及对应分配批次。",
+        "evidence": "到账流水或收款凭证",
+        "trigger": "取得可核对的实际到账凭据"
+      }
+    ]
+  },
+  {
+    "id": "M42",
+    "phase": "s4",
+    "name": "委托方阶段通报",
+    "criterion": "核对通报的披露范围、定稿和送达记录。",
+    "steps": [
+      {
+        "id": "report-draft",
+        "title": "整理阶段通报",
+        "action": "写明本期做了什么、有哪些依据、下一步等谁以及客户需配合什么。",
+        "evidence": "阶段通报草稿、关联凭证",
+        "trigger": ""
+      },
+      {
+        "id": "report-disclosure",
+        "title": "核准共享范围",
+        "action": "核对获准接收人、脱敏情况及本次可发附件。",
+        "evidence": "披露授权及定稿",
+        "trigger": ""
+      },
+      {
+        "id": "report-send",
+        "title": "登记通报送达",
+        "action": "记录实际发给谁、发送日期、版本及回执情况。",
+        "evidence": "定稿、发送记录或签收凭证",
+        "trigger": ""
+      }
+    ]
+  },
+  {
+    "id": "M43",
+    "phase": "s4",
+    "name": "成果移交与回执",
+    "criterion": "核对交付件、接收回执及后续交接事项。",
+    "steps": [
+      {
+        "id": "delivery-pack",
+        "title": "整理交付包",
+        "action": "按委托范围核对报告、附件、原件索引和需继续办理的事项。",
+        "evidence": "交付目录与定稿",
+        "trigger": ""
+      },
+      {
+        "id": "delivery-receipt",
+        "title": "核对接收凭证",
+        "action": "记录实际接收人、日期和签收范围，未获签收的继续跟进。",
+        "evidence": "客户回执或其他接收记录",
+        "trigger": "取得接收凭证"
+      },
+      {
+        "id": "delivery-followup",
+        "title": "移交后续责任",
+        "action": "为尚待补证、继续监控或另行授权的事项指定接手人。",
+        "evidence": "交接清单及经办记录",
+        "trigger": ""
+      }
+    ]
+  }
+]

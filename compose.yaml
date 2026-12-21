@@ -37,6 +37,7 @@ services:
     environment:
       CLOUD_CA_FILE: /run/secrets/cloud_ca
       WORKBENCH_DB: /data/platform.sqlite3
+      WORKBENCH_ARCHIVE_OLLAMA: host.docker.internal
       WORKBENCH_AUTO_DISCOVER_PROJECTS: ${WORKBENCH_AUTO_DISCOVER_PROJECTS:-0}
     env_file:
       - path: ./.local/model.env
@@ -52,6 +53,7 @@ services:
       - space-grants:/grants
       - ./.local/opencloud-peer.crt:/run/secrets/cloud_ca:ro
       - ./.local/openai_key:/run/secrets/openai_key:ro
+      - ./.local/reading-rules:/run/local-reading-rules:ro
   portal:
     image: nginx:stable-alpine@sha256:8eb2b5540eae779603cc3db84b3986a15ecb5308b54303146eee9837c137b51a
     restart: unless-stopped

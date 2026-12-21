@@ -1,0 +1,15 @@
+BEGIN;
+CREATE ROLE zr_extract LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+GRANT CONNECT ON DATABASE zr_workbench TO zr_extract;
+GRANT USAGE ON SCHEMA zr,desk TO zr_extract;
+GRANT EXECUTE ON FUNCTION zr.allowed(uuid) TO zr_extract;
+GRANT SELECT ON zr.version,zr.location,desk.ocr_page,desk.content TO zr_extract;
+GRANT SELECT,INSERT ON desk.extraction,desk.amount_candidate TO zr_extract;
+INSERT INTO vault.access_map VALUES ('zr_extract',current_setting('zr.project_id')::uuid);
+ALTER POLICY content_access ON desk.content TO zr_web;
+ALTER POLICY ocr_read ON desk.ocr_page TO zr_web;
+CREATE POLICY worker ON desk.content FOR SELECT TO zr_extract USING(zr.allowed(project_id));
+CREATE POLICY worker ON desk.ocr_page FOR SELECT TO zr_extract USING(zr.allowed(project_id));
+CREATE POLICY worker ON desk.extraction TO zr_extract USING(zr.allowed(project_id)) WITH CHECK(zr.allowed(project_id));
+CREATE POLICY worker ON desk.amount_candidate TO zr_extract USING(zr.allowed(project_id)) WITH CHECK(zr.allowed(project_id));
+COMMIT;

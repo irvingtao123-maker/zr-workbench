@@ -74,6 +74,45 @@ class ManagedAPITest(unittest.TestCase):
         managed.handle(handler, operation, urlsplit("/?" + urlencode(data)), self.db, self.user)
         return handler
 
+    def test_archive_follows_file_version_and_member_permissions(self):
+        import file_classification
+        params = dict(projectId="P", fileId=self.file["id"], etag=self.file["etag"], expectedActorId="editor")
+        self.call("managed-upload", {"projectId":"P","name":"原件.txt"}, body="资产评估报告".encode())
+        def archive(method="GET", **edits):
+            return file_classification.dispatch(self.db,self.user,method,dict(params,**edits))
+        initial=archive()
+        self.assertEqual(initial["record"]["code"],"0202")
+        self.assertIn("资产评估报告",initial["suggestion"]["excerpt"])
+        changed=archive("POST",code="0202",tags=["基准日","基准日"],revision=1)
+        self.assertEqual(changed["record"]["tags"],["基准日"])
+        with self.assertRaises(server.ApiError) as conflict:
+            archive("POST",code="",tags=[],revision=1)
+        self.assertEqual(conflict.exception.status,409)
+        self.db.execute("UPDATE biz_members SET access='viewer' WHERE projectId='P'")
+        self.db.commit()
+        self.assertFalse(archive()["editable"])
+        with self.assertRaises(business.BusinessError):
+            archive("POST",code="",tags=[],revision=2)
+        self.db.execute("UPDATE biz_users SET role='client'")
+        self.db.execute("UPDATE managed_file_access SET visibility='shared'")
+        self.db.commit()
+        with self.assertRaises(server.ApiError) as denied:
+            archive()
+        self.assertEqual(denied.exception.status,403)
+        listing=self.call("managed-files",{"projectId":"P","fileId":self.file["id"]}).write_json.call_args.args[1]
+        self.assertEqual(listing["files"][0]["name"],self.file["name"])
+        self.assertNotIn("archive",listing["files"][0])
+        self.service.list_files.assert_not_called()
+
+    def test_archive_keeps_ambiguous_document_for_review(self):
+        import file_classification
+        data="资产评估报告".encode()
+        result=file_classification.classify_stream("信托合同.txt",io.BytesIO(data),len(data))
+        self.assertEqual(result["code"],"")
+        self.assertEqual(result["suggestion"]["candidates"],["0202","0101"])
+        damaged=file_classification.classify_stream("附件.docx",io.BytesIO(b"broken"),6)
+        self.assertEqual(damaged["code"],"")
+
     def test_platform_membership_controls_visibility_upload_and_revocation(self):
         listing = self.call("managed-files").write_json.call_args.args[1]
         self.assertTrue(listing["managed"] and listing["canUpload"] and listing["canUploadInternal"])
@@ -186,6 +225,23 @@ class ManagedAPITest(unittest.TestCase):
         self.service.download.side_effect = revoke
         with self.assertRaises(business.BusinessError):
             self.call("managed-source", params)
+
+    def test_large_pdf_preview_is_local_and_bounded(self):
+        import analysis
+        def render(tool, args, seconds):
+            self.assertEqual(tool, "pdftotext")
+            Path(args[-1]).write_text("正文\n"*3200 + "\f\f末行\f", encoding="utf-8")
+        warnings = []
+        with patch("ocr._run", side_effect=render):
+            rows = managed._long_pdf_preview(b"pdf", warnings)
+        self.assertEqual(rows["第 3 页 · 第 1 行"], "末行")
+        self.assertEqual(len(rows), 3201)
+        self.assertTrue(warnings)
+        self.assertEqual(analysis.MAX_CHARS, 60_000)
+        with patch("ocr._run", side_effect=lambda _, args, __: Path(args[-1]).write_bytes(b"x\n"*16001)):
+            with self.assertRaises(server.ApiError) as caught:
+                managed._long_pdf_preview(b"pdf", [])
+        self.assertEqual(caught.exception.status, 413)
 
     def test_local_preview_tracks_original_version_and_rechecks_readers(self):
         params = {"projectId": "P", "id": self.file["id"], "etag": self.file["etag"]}
@@ -320,6 +376,20 @@ class ManagedAPITest(unittest.TestCase):
         with self.assertRaises(business.BusinessError) as revoked:
             self.call("managed-source",src)
         self.assertEqual(revoked.exception.status,404)
+
+    def test_retired_demo_upload_does_not_restore_access_on_restart(self):
+        for key in ("drive!old", "drive!keep"):
+            business.append_audit(self.db,self.user,"cloud.upload","P",key,"")
+        business.append_audit(self.db,self.user,"case.retire.demo","P","drive!old","")
+        business.append_audit(self.db,self.user,"case.retire.demo","P2","drive!keep","")
+        managed.init(self.db)
+        managed.init(self.db)
+        self.assertEqual([tuple(row) for row in self.db.execute(
+            "SELECT file,visibility FROM managed_file_access WHERE project='P'")], [("drive!keep","internal")])
+        business.append_audit(self.db,self.user,"cloud.upload","P","drive!old","")
+        managed.init(self.db)
+        self.assertEqual(self.db.execute(
+            "SELECT count(*) FROM managed_file_access WHERE project='P'").fetchone()[0],2)
 
     def test_legacy_audit_attribution_does_not_infer_consent(self):
         manager = self.add_member("owner","manager","manager")
@@ -534,7 +604,7 @@ class ConnectorTest(unittest.TestCase):
 
     def test_scoped_project_folder_pins_identity_and_all_file_operations(self):
         folder_id = "drive!new-folder"
-        folder = dict(self.root, id=folder_id, name="中融信托")
+        folder = dict(self.root, id=folder_id, name="示例项目")
         current_files = [folder]
         file = dict(self.file, id="drive!new-file", name="test.txt")
         self.storage.identity.return_value = {"id":"svc"}
@@ -542,7 +612,7 @@ class ConnectorTest(unittest.TestCase):
 
         def dav(cloud, root, path, depth):
             self.assertIs(cloud, self.storage)
-            if (root, path, depth) == ("drive", "中融信托", 0):
+            if (root, path, depth) == ("drive", "示例项目", 0):
                 return [folder]
             self.assertEqual((root, path, depth), (folder_id, "", 1))
             return current_files
@@ -566,7 +636,7 @@ class ConnectorTest(unittest.TestCase):
         self.storage.response.side_effect = response
         with patch.dict(os.environ, WORKBENCH_MANAGED_PROJECT="P", WORKBENCH_MANAGED_SPACE="drive",
                         WORKBENCH_MANAGED_SERVICE_USER="svc", WORKBENCH_MANAGED_ROOT=folder_id,
-                        WORKBENCH_MANAGED_FOLDER_NAME="中融信托"), patch.object(gateway, "managed_access", return_value="test"), \
+                        WORKBENCH_MANAGED_FOLDER_NAME="示例项目"), patch.object(gateway, "managed_access", return_value="test"), \
              patch.object(managed, "Cloud", return_value=self.storage), patch.object(space_sync, "_drives", return_value=drives), \
              patch.object(space_sync, "_dav", side_effect=dav):
             connector = managed.service_cloud()

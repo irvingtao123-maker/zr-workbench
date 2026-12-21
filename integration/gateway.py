@@ -13,6 +13,7 @@ import logging
 import os
 from pathlib import Path
 import secrets
+import re
 import sqlite3
 import threading
 import time
@@ -254,6 +255,15 @@ def cookie(name, value, ttl):
     return f"{name}={value}; Path={PREFIX}; Max-Age={ttl}; Secure; HttpOnly; SameSite=Lax"
 
 
+def cancel_flows(jar):
+    """Caller holds lock. Cancel only this browser's in-progress logins."""
+    names = [name for name in jar if name == PENDING_COOKIE or
+             re.fullmatch(re.escape(PENDING_COOKIE) + r"[a-f0-9]{24}", name)]
+    for name in names:
+        pending.pop(jar[name], None)
+    return names
+
+
 def return_to_workbench(requested):
     url = urlsplit(requested)
     if url.scheme or url.netloc:
@@ -316,48 +326,100 @@ class Workbench(Handler):
         now = time.monotonic()
         requested = query.get("return", [HOME])[0]
         dest = return_to_workbench(requested)
+        # A new return flow must not evict an existing session on cancellation.
+        sso = (ORIGIN == "https://localhost:19200" and query.get("sso") == ["1"]
+               and dest == HOME + "?view=project-files&project=ZR-TRUST")
+        flow = secrets.token_hex(12) if sso else ""
+        if sso:
+            state = flow + "." + state
+        jar = self.cookies()
+        current = jar.get(COOKIE)
         with lock:
             for k in [k for k, v in pending.items() if v[0] <= now]:
                 del pending[k]
             for k in [k for k, v in sessions.items() if v.deadline <= now]:
                 del sessions[k]
-            sessions.pop(self.cookies().get(COOKIE), None)
-            pending[browser_key] = (now + 300, state, verifier, dest)
+            if not sso:
+                sessions.pop(current, None)
+                cancel_flows(jar)
+            pending[browser_key] = (now + 300, state, verifier, dest, current if sso else None)
         args = {"client_id": CLIENT, "redirect_uri": CALLBACK, "response_type": "code",
                 "scope": "openid profile email offline_access", "state": state, "prompt": "login",
                 "code_challenge_method": "S256", "code_challenge": challenge}
+        cookies = [cookie(PENDING_COOKIE + flow, browser_key, 300)]
+        if sso:
+            del args["prompt"]
+        else:
+            cookies.append(cookie(COOKIE, "", 0))
         return self.reply(303, location=ORIGIN + "/signin/v1/identifier/_/authorize?" + urlencode(args),
-                          cookies=[cookie(PENDING_COOKIE, browser_key, 300), cookie(COOKIE, "", 0)])
+                          cookies=cookies)
 
     def callback(self, query):
+        states = query.get("state", [])
+        state = states[0] if len(states) == 1 else ""
+        match = re.fullmatch(r"([0-9a-f]{24})[.][a-zA-Z0-9_-]{43}", state)
+        flow = match.group(1) if match else ""
+        jar = self.cookies()
+        browser_key = jar.get(PENDING_COOKIE + flow)
+        clear = cookie(PENDING_COOKIE + flow, "", 0)
+        # Single-use claim. Logout can still cancel the marker during the network exchange.
         with lock:
-            entry = pending.pop(self.cookies().get(PENDING_COOKIE), None)
-        if not entry or entry[0] < time.monotonic() or not hmac.compare_digest(entry[1], query.get("state", [""])[0]):
+            entry = pending.get(browser_key)
+            if (entry and len(entry) == 5 and entry[0] > time.monotonic()
+                    and state.isascii() and hmac.compare_digest(entry[1], state)):
+                pending[browser_key] = marker = (entry[0],)
+            else:
+                entry = None
+        if not entry:
             return self.reply(400, {"error": "授权已过期，请返回工作台重新连接。"})
-        code = query.get("code", [""])[0]
-        if not code:
-            return self.reply(303, location=HOME, cookies=[cookie(PENDING_COOKIE, "", 0)])
+        if len(query.get("code", [])) != 1 or "error" in query or not query["code"][0]:
+            with lock:
+                pending.pop(browser_key, None)
+            return self.reply(303, location=HOME, cookies=[clear])
+        code = query["code"][0]
         try:
             data = tokens({"grant_type": "authorization_code", "code": code, "code_verifier": entry[2],
                            "redirect_uri": CALLBACK})
         except (ApiError, OSError, ValueError, http.client.HTTPException):
-            return self.reply(502, {"error": "交换云盘授权失败，请从项目资料页重新连接。"})
+            with lock:
+                pending.pop(browser_key, None)
+            return self.reply(502, {"error": "交换云盘授权失败，请从项目资料页重新连接。"}, cookies=[clear])
         try:
             uid = Cloud(data["access_token"]).identity()["id"]
         except (ApiError, ValueError, OSError):
-            return self.reply(502, {"error": "无法核对当前云盘账号，请稍后重试"})
+            with lock:
+                pending.pop(browser_key, None)
+            return self.reply(502, {"error": "无法核对当前云盘账号，请稍后重试"}, cookies=[clear])
         sid = secrets.token_urlsafe(32)
         now = time.monotonic()
+        current = jar.get(COOKIE)
+        new_session = Session(data["access_token"], data.get("refresh_token", ""),
+                              now + int(data.get("expires_in", 300)), now + 8 * 3600, owner=uid)
         with lock:
-            sessions[sid] = Session(data["access_token"], data.get("refresh_token", ""),
-                                    now + int(data.get("expires_in", 300)), now + 8 * 3600,owner=uid)
-            online[uid] = sessions[sid]
-            due_discovery[uid] = 0
+            previous = sessions.get(current) if flow else None
+            if pending.pop(browser_key, None) is not marker or marker[0] <= now:
+                outcome = "cancelled"
+            elif previous and previous.owner != uid:
+                outcome = "different"
+            elif previous and current != entry[4] and previous.deadline > now:
+                outcome = "already_connected"
+            else:
+                outcome = "created"
+                if previous:
+                    sessions.pop(current, None)
+                sessions[sid] = online[uid] = new_session
+                due_discovery[uid] = 0
+        if outcome == "cancelled":
+            return self.reply(400, {"error": "授权已取消，请重新登录。"}, cookies=[clear])
+        if outcome == "different":
+            return self.reply(409, {"error": "当前云盘账号已切换，请先退出原账号再重新登录。"}, cookies=[clear])
+        if outcome == "already_connected":
+            return self.reply(303, location=entry[3], cookies=[clear])
         if grant_file(uid).exists():
-            remember_binding(uid,sessions[sid],True)
+            remember_binding(uid,new_session,True)
         wake.set()
         self.reply(303, location=entry[3],
-                   cookies=[cookie(COOKIE, sid, 8 * 3600), cookie(PENDING_COOKIE, "", 0)])
+                   cookies=[cookie(COOKIE, sid, 8 * 3600), clear])
 
     def authenticated(self):
         sid = self.cookies().get(COOKIE)
@@ -409,15 +471,16 @@ class Workbench(Handler):
                 session = sessions.pop(jar.get(COOKIE), None)
                 if session and online.get(session.owner) is session:
                     online.pop(session.owner,None)
-                pending.pop(jar.get(PENDING_COOKIE), None)
-            return self.reply(200, {"ok": True}, cookies=[cookie(COOKIE, "", 0), cookie(PENDING_COOKIE, "", 0)])
+                cleared = cancel_flows(jar)
+            return self.reply(200, {"ok": True}, cookies=[cookie(k, "", 0) for k in [COOKIE, *cleared]])
         if self.authenticated():
             super().do_POST()
 
 
 def run():
     init_db()
-    import asset_agent, folder_extraction
+    import asset_agent, folder_extraction, archive_auto
+    archive_auto.start(DATABASE)
     asset_agent.start(DATABASE)
     folder_extraction.start(DATABASE)
     threading.Thread(target=sync_loop,name="space-sync",daemon=True).start()

@@ -17,5 +17,13 @@
 !overlay/asset-chart/NOTICE*
 !overlay/asset-*.ts
 !overlay/project-context.ts
+!overlay/workboard-*.ts
 !overlay/processing-message.ts
 **/node_modules
+
+!overlay/case-*.ts
+
+!overlay/case-*.js
+!overlay/workboard-*.js
+!overlay/case-*.d.ts
+!overlay/workboard-*.d.ts

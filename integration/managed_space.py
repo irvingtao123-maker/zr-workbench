@@ -1,5 +1,6 @@
 """Access to the configured project root using the workbench's dedicated OAuth grant."""
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import errno
 import hashlib
@@ -15,6 +16,9 @@ import threading
 from urllib.parse import parse_qs, quote
 
 import business
+import case_redact
+import file_classification
+import material_intake
 import managed_folders as folders
 import space_sync
 from server import ApiError, Cloud, CloudUnauthorized, key_values, same_version
@@ -22,9 +26,44 @@ from server import ApiError, Cloud, CloudUnauthorized, key_values, same_version
 
 UPLOAD_LIMIT_MIB = 100
 ROUTES = {"managed-files": ("GET",), "managed-source": ("GET",), "managed-upload": ("POST",),
+          "managed-preflight": ("POST",),
+          "managed-redact": ("POST",), "managed-copy": ("GET",), "managed-unshare": ("POST",),
+          "managed-archive-index": ("POST",),
+          "managed-retry": ("POST",),
           "managed-folder": ("POST",),
           "managed-visibility": ("POST",), "managed-preview": ("GET",), "managed-page": ("GET",)}
 _preview_slots = threading.BoundedSemaphore(2)
+
+
+def _long_pdf_preview(body, warnings):
+    """Read a larger local text layer without raising any model or OCR input limits."""
+    import ocr
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder, "source.pdf")
+        output = Path(folder, "pages.txt")
+        source.write_bytes(body)
+        try:
+            ocr._run("pdftotext", ["-enc", "UTF-8", "-layout", str(source), str(output)], 15)
+            if output.stat().st_size > 2 * 1024 * 1024:
+                raise ApiError(413, "文字预览过长，请按页查看 PDF。")
+            pages = output.read_text(encoding="utf-8").split("\f")
+        except (ocr.OcrError, OSError, UnicodeError) as exc:
+            raise ApiError(getattr(exc, "status", 422), "无法读取 PDF 文字层，请按页查看。") from None
+    if pages and not pages[-1].strip():
+        pages.pop()
+    rows = {}
+    for page, text in enumerate(pages, 1):
+        if not text.strip() and not warnings:
+            warnings.append("部分页面没有文字层，请按页查看 PDF。")
+        for line, value in enumerate(text.splitlines(), 1):
+            if not value.strip():
+                continue
+            if len(rows) >= 16000:
+                raise ApiError(413, "文字预览过长，请按页查看 PDF。")
+            rows[f"第 {page} 页 · 第 {line} 行"] = value.strip()
+    if not rows:
+        raise ApiError(422, "未取得 PDF 文字，请按页查看。")
+    return rows
 
 
 def _preview(handler, db, user, project, cloud, meta):
@@ -48,7 +87,11 @@ def _preview(handler, db, user, project, cloud, meta):
         try:
             parts = _segments(name, body, warnings, allow_ocr=False, cell_locations=True)
         except AnalysisError as exc:
-            raise ApiError(exc.status, "此文件无法生成文字预览，请下载原件查阅。") from None
+            if Path(name).suffix.lower() != ".pdf" or exc.status not in (413, 422):
+                raise ApiError(exc.status, "此文件无法生成文字预览，请下载原件查阅。") from None
+            parts = _long_pdf_preview(body, warnings)
+        if not same_version(cloud.metadata(file_id)["etag"],meta["etag"]):
+            raise ApiError(409,"文件版本已更新，请重新打开")
         with business._transaction(db, True):
             business.require_file_access(db, user, project)
             require_reference(db, user, project, file_id)
@@ -59,7 +102,55 @@ def _preview(handler, db, user, project, cloud, meta):
         _preview_slots.release()
 
 
+def _index_original(handler, db, user, project, cloud, meta):
+    """Fill an empty version slot only. Existing manual choices always win."""
+    from office_ingest import size_limit
+
+    file_id,etag,name = meta["id"],meta["etag"],meta["name"]
+    def authorize():
+        access = business.require_file_access(db,user,project)
+        if (business.session(db,user)["role"]=="client" or access["archived"] or
+                access["access"] not in ("manager","editor")):
+            raise ApiError(403,"仅项目办理团队中的编辑成员可识别原件")
+        require_reference(db,user,project,file_id)
+
+    def record():
+        return db.execute("SELECT * FROM file_archive WHERE project=? AND file=? AND etag=?",
+                          (project,file_id,etag)).fetchone()
+
+    authorize()
+    if handler.headers.get("Transfer-Encoding") or handler.headers.get("Content-Length","0")!="0":
+        raise ApiError(400,"归档识别请求应为空")
+    current=record()
+    if not current:
+        if not _preview_slots.acquire(blocking=False):
+            raise ApiError(503,"原件读取繁忙，请稍后重试")
+        try:
+            limit=size_limit(name)
+            with cloud.download(file_id,etag) as response:
+                body=response.read(limit+1)
+            import io
+            suggestion=file_classification.classify_stream(name,io.BytesIO(body),len(body))
+            if not same_version(cloud.metadata(file_id)["etag"],etag):
+                raise ApiError(409,"原件版本已变化，请刷新目录")
+            with business._transaction(db,True):
+                authorize()
+                if not record():
+                    import case_catalog
+                    file_classification.put_initial(db,project,file_id,etag,suggestion,
+                                                    queue=case_catalog.enabled(db,project))
+                    business.append_audit(db,user,"archive.index",project,file_id,
+                                          f'版本 {etag} · {suggestion["code"] or "待确认"}')
+                current=record()
+        finally:
+            _preview_slots.release()
+    return handler.write_json(200,{"actorId":user["id"],"record":file_classification.state(current)})
+
+
 def init(db):
+    material_intake.init(db)
+    case_redact.init(db)
+    file_classification.init(db)
     folders.init(db)
     db.execute("""CREATE TABLE IF NOT EXISTS managed_file_access(
         project TEXT NOT NULL REFERENCES biz_projects(id), file TEXT NOT NULL,
@@ -70,10 +161,13 @@ def init(db):
     db.execute("CREATE INDEX IF NOT EXISTS managed_file_id ON managed_file_access(file)")
     if "displayName" not in {r[1] for r in db.execute("PRAGMA table_info(managed_file_access)")}:
         db.execute("ALTER TABLE managed_file_access ADD COLUMN displayName TEXT")
-    # The old audit attests who uploaded the file, but never recorded consent to share it.
+    # Keep legacy uploads private. Retained audit history must not recreate retired demo access.
     db.execute("""INSERT OR IGNORE INTO managed_file_access(project,file,uploadedBy,uploadedAt)
                   SELECT projectId,entityId,actorName,at FROM biz_audit WHERE action='cloud.upload'
                   AND EXISTS(SELECT 1 FROM sync_bindings WHERE projectId=biz_audit.projectId AND id LIKE 'managed-%')
+                  AND NOT EXISTS(SELECT 1 FROM biz_audit retired
+                      WHERE retired.projectId=biz_audit.projectId AND retired.entityId=biz_audit.entityId
+                        AND retired.action='case.retire.demo' AND retired.id>biz_audit.id)
                   ORDER BY id""")
 
 
@@ -242,6 +336,7 @@ class ProjectSpace:
     # Cache routes, never permissions. Opening a cached folder verifies each
     # ancestor again so moving an item cannot keep an old breadcrumb/ACL alive.
     _folder_hints = OrderedDict()
+    _file_hints = OrderedDict()
     _hint_lock = threading.Lock()
 
     def __init__(self, cloud, space_id, root_id):
@@ -250,6 +345,7 @@ class ProjectSpace:
         self.root_id = root_id
         self._root_path = "/dav/spaces/" + quote(root_id, safe="") + "/"
         self._file_locations = {}
+        self.approved = None
 
     def _remember(self, crumbs):
         key=(self.space_id,self.root_id,crumbs[-1][0])
@@ -266,8 +362,11 @@ class ProjectSpace:
     def _entries(self, crumbs):
         if not crumbs:
             return self._root_entries()
-        items = space_sync._dav(self._cloud, self.root_id, self._relative(crumbs), 1)
         folder_id, name = crumbs[-1]
+        return self._listed_folder(self._relative(crumbs), folder_id, name)
+
+    def _listed_folder(self, relative, folder_id, name):
+        items = space_sync._dav(self._cloud, self.root_id, relative, 1)
         if not any(e["self"] and e["dir"] and e["id"] == folder_id and e["name"] == name for e in items):
             raise ApiError(404, "目录已移动或已移除，请刷新")
         return items
@@ -281,11 +380,16 @@ class ProjectSpace:
             raise ApiError(503, "云盘返回了不同的项目根目录")
         return entries
 
-    def _children(self, crumbs, entries):
+    def _children(self, crumbs, entries, publishing=None):
         folders, files = [], []
         for e in entries:
             if e["self"] or not e.get("directChild", True) or not valid_name(e["name"]):
                 continue
+            if self.approved is not None:
+                # 已复审的交付包只有生成的安全文件名，不继承旧目录或未经核对的换版。
+                if e["dir"] or crumbs or ((e["id"],e["etag"],e["name"]) not in self.approved
+                                          and (e["id"],e["name"])!=publishing):
+                    continue
             if e["dir"]:
                 child = crumbs + ((e["id"], e["name"]),)
                 folders.append(child)
@@ -294,6 +398,12 @@ class ProjectSpace:
                 if crumbs:
                     file.update(parentId=crumbs[-1][0],path=self._relative(crumbs)+"/"+e["name"])
                 self._file_locations[e["id"]] = crumbs
+                key=(self.space_id,self.root_id,e["id"])
+                with self._hint_lock:
+                    self._file_hints[key]=crumbs
+                    self._file_hints.move_to_end(key)
+                    if len(self._file_hints)>4096:
+                        self._file_hints.popitem(last=False)
                 files.append(file)
         return folders, files
 
@@ -336,9 +446,40 @@ class ProjectSpace:
             if not remaining:
                 break
 
+    def find_files_at(self,file_ids,hints):
+        """Imported paths are hints. Re-read actual parent and child identities under this root."""
+        remaining=set(file_ids)
+        folders={}
+        for fid,parent,path in (() if self.approved is not None else hints):
+            parts=path.split("/")
+            if fid in remaining and len(parts)>=2 and all(valid_name(name) for name in parts):
+                folders.setdefault(("/".join(parts[:-1]),parent),set()).add(fid)
+        def list_parent(item):
+            (relative,parent),ids=item
+            try:
+                rows=self._listed_folder(relative,parent,relative.rsplit("/",1)[-1])
+            except (ApiError,business.BusinessError) as exc:
+                if exc.status in (403,404,409):
+                    return []
+                raise
+            return [dict(id=r["id"],name=r["name"],etag=r["etag"],size=r["size"],parentId=parent,path=relative+"/"+r["name"])
+                    for r in rows if not r["self"] and r.get("directChild",True) and not r["dir"] and
+                    r["id"] in ids and r["etag"] and valid_name(r["name"])]
+        if folders:
+            with ThreadPoolExecutor(max_workers=min(4,len(folders))) as pool:
+                for matches in pool.map(list_parent,folders.items()):
+                    for meta in matches:
+                        if meta["id"] in remaining:
+                            remaining.remove(meta["id"])
+                            yield meta
+        if remaining:
+            yield from self.find_files(remaining)
+
     def _folder(self, folder_id):
         if folder_id == "root":
             return (), self._root_entries()
+        if self.approved is not None:
+            raise ApiError(404,"受保护的项目资料仅开放复审目录。")
         key=(self.space_id,self.root_id,folder_id)
         with self._hint_lock:
             known=self._folder_hints.get(key)
@@ -371,6 +512,9 @@ class ProjectSpace:
 
     def metadata(self, file_id):
         known=self._file_locations.get(file_id)
+        if known is None:
+            with self._hint_lock:
+                known=self._file_hints.get((self.space_id,self.root_id,file_id))
         if known is not None:
             try:
                 _,files=self._children(known,self._entries(known))
@@ -389,6 +533,8 @@ class ProjectSpace:
         return self._root_path + "/".join([quote(n,safe="") for _,n in crumbs]+[quote(name,safe="")])
 
     def mkdir(self,folder_id,name,exist_ok=False):
+        if self.approved is not None:
+            raise ApiError(403,"受保护项目不接收原始目录。")
         crumbs,entries=self._folder(folder_id)
         path=self._path(name,crumbs)
         def lookup(rows):
@@ -417,6 +563,9 @@ class ProjectSpace:
 
     @contextmanager
     def _open(self, meta, etag, first_byte=False):
+        if self.approved is not None and (meta.get("parentId") or
+                (meta["id"],meta["etag"],meta["name"]) not in self.approved):
+            raise ApiError(404,"资料不存在或未通过复审。")
         if not same_version(meta["etag"], etag):
             raise ApiError(409, "原件已更新，请刷新资料列表")
         headers = {"If-Match": meta["etag"]}
@@ -477,7 +626,11 @@ class ProjectSpace:
             headers["If-Match"] = staged["etag"]
             return move()
 
-    def upload(self, name, body, size, folder_id="root"):
+    def upload(self, name, body, size, folder_id="root", *, approval=None):
+        if self.approved is not None:
+            if folder_id!="root" or not approval or approval["version"]!=_digest(body) or size!=approval["size"]:
+                raise ApiError(403,"受保护项目仅接受已复审副本。")
+            body.seek(0)
         crumbs,entries=self._folder(folder_id)
         target_path=self._path(name,crumbs)
         if any(not e["self"] and e.get("directChild",True) and e["name"]==name for e in entries):
@@ -500,7 +653,7 @@ class ProjectSpace:
             if exc.status == 409:
                 raise ApiError(409, "同名资料已存在，请更换文件名") from None
             raise
-        _,files=self._children(crumbs,self._entries(crumbs))
+        _,files=self._children(crumbs,self._entries(crumbs),publishing=(created_id,name))
         for f in files:
             if (f["name"] == name and f["size"] == size and f["id"] == created_id
                     and (not moved_etag or same_version(f["etag"], moved_etag))):
@@ -508,10 +661,13 @@ class ProjectSpace:
         raise ApiError(502, "已提交上传，但未能确认原件版本，请刷新资料列表")
 
 
-def _listing(db,user,project,cloud,folder):
+def _listing(db,user,project,cloud,folder,only_id=None):
     actor=business.session(db,user)
     tree=None
-    if folder is None:
+    if only_id:
+        require_reference(db,user,project,only_id)
+        files=[cloud.metadata(only_id)]
+    elif folder is None:
         files=cloud.list_files()
     else:
         folders.require_known(actor,folder,folders.policies(db,project))
@@ -520,17 +676,48 @@ def _listing(db,user,project,cloud,folder):
         # A file can be shared without disclosing the internal or other client's folder containing it.
         if folder==folders.ROOT and actor["role"]=="client":
             files=cloud.list_files()
+    copy_files = files
+    if not only_id and folder==folders.ROOT and actor["role"]!="client":
+        nested = {r[0] for r in db.execute("SELECT file FROM managed_reading_copies WHERE project=?",(project,))}
+        nested.difference_update(f["id"] for f in files)
+        if nested:
+            copy_files = [*files, *cloud.find_files(nested)]
     with business._transaction(db):
         access=business.require_file_access(db,user,project)
         actor=business.session(db,user)
         directories=folders.policies(db,project)
         policies={r["file"]:r for r in db.execute("SELECT * FROM managed_file_access WHERE project=?",(project,))}
+        archives={} if actor["role"]=="client" else {
+            (r["file"],r["etag"]):file_classification.state(r)
+            for r in db.execute("SELECT * FROM file_archive WHERE project=?",(project,))}
+        import case_catalog
+        case_files=case_catalog.scope_files(db,project)
+        describe=material_intake.processing(db,project) if case_files is not None else None
         visible=[]
+        copies={r["file"]:r["id"] for r in db.execute(
+            "SELECT file,id FROM managed_reading_copies WHERE project=?", (project,))} if actor["role"]!="client" else {}
         for meta in files:
             row=policies.get(meta["id"])
             if not _visible(actor,row):
                 continue
             file=_file_info(meta,row)
+            if meta["id"] in copies:
+                file["readingCopy"]=copies[meta["id"]]
+            if case_files is not None:
+                file["caseSource"]=meta["id"] in case_files
+            archive=archives.get((meta["id"],meta["etag"]))
+            if archive:
+                file["archive"]=archive
+            if describe and file.get("caseSource"):
+                if actor["role"]!="client":
+                    file["processing"]=describe(file,archive)
+                elif row and row["visibility"]=="submission" and row["submitterId"]==actor["id"]:
+                    # 外部交件人只能看到自己这份交件的状态，不能读取分类或调查内容。
+                    status=db.execute("""SELECT manual,category,suggestion FROM file_archive
+                        WHERE project=? AND file=? AND etag=?""",(project,file["id"],file["etag"])).fetchone()
+                    filing=None if not status else {"status":"classified" if status["category"] else
+                        "pending" if not status["manual"] and json.loads(status["suggestion"]).get("pending") else "review"}
+                    file["processing"]=describe(file,filing)
             location=folders.file_location(meta,actor,directories,file["name"])
             if tree and folder==folders.ROOT and actor["role"]=="client" and location.get("parentId"):
                 continue
@@ -538,9 +725,22 @@ def _listing(db,user,project,cloud,folder):
         result={"managed":True,"files":visible,"actorId":actor["id"],"canUpload":access["canUpload"],
                 "canUploadInternal":access["canUpload"] and actor["role"]!="client",
                 "canManageVisibility":access["access"]=="manager" and not access["archived"]}
+        if material_intake.protected(db,project):
+            result["protectedIntake"]=True
+        if not only_id and (folder is None or folder==folders.ROOT):
+            result["readingCopies"]=case_redact.listing(db, project, copy_files,
+                result["canManageVisibility"] and actor["role"]!="client")
+        if folder is None and not only_id and actor["role"]!="client":
+            result["archiveGroups"]=[dict(code=g["code"],name=g["name"],
+                 children=[dict(code=c["code"],name=c["name"]) for c in g["children"]])
+                 for g in file_classification.TAXONOMY["groups"]]
+            result["canIndex"]=not access["archived"] and access["access"] in ("manager","editor")
+            if case_files is not None and not access["archived"]:
+                result["archiveProgress"]={"pending":sum(1 for f in visible if f["id"] in case_files
+                    and f.get("archive",{}).get("status","pending")=="pending")}
         if tree:
             folders.check_chain(actor,tree["breadcrumbs"],directories)
-            result.update(folderId=folder,canCreateFolder=access["canUpload"],
+            result.update(folderId=folder,canCreateFolder=access["canUpload"] and not result.get("protectedIntake"),
                 breadcrumbs=[folders.entry(m,directories) for m in tree["breadcrumbs"]],
                 folders=[folders.entry(m,directories) for m in tree["folders"]
                     if actor["role"]!="client" or (m["id"] in directories and directories[m["id"]]["owner"]==actor["id"]
@@ -551,12 +751,23 @@ def _listing(db,user,project,cloud,folder):
 def handle(handler, operation, url, db, user):
     from managed_workflow import project_cloud
     expected = {"projectId"}
-    if operation in {"managed-source","managed-visibility","managed-preview","managed-page"}:
+    file_operations={"managed-source","managed-visibility","managed-preview","managed-page","managed-redact","managed-archive-index","managed-retry"}
+    if operation in file_operations:
         expected.update(("id", "etag"))
+    if operation in ("managed-copy","managed-unshare","managed-redact","managed-archive-index"):
+        expected.add("expectedActorId")
+    if operation in ("managed-copy","managed-unshare"):
+        expected.add("copy")
+    if operation=="managed-copy":
+        expected.add("mode")
     if operation == "managed-page":
         expected.add("page")
     if operation == "managed-visibility":
         expected.update(("visibility", "previous"))
+    if operation=="managed-retry":
+        expected.update(("step","expectedActorId"))
+    if operation=="managed-preflight":
+        expected.add("expectedActorId")
     if operation in ("managed-upload","managed-folder"):
         expected.add("name")
     if operation=="managed-folder":
@@ -568,6 +779,8 @@ def handle(handler, operation, url, db, user):
         expected.add("visibility")
     if operation in ("managed-files","managed-upload") and "folderId" in params:
         expected.add("folderId")
+    if operation=="managed-files" and "fileId" in params and "folderId" not in params:
+        expected.add("fileId")
     if operation=="managed-folder" and "existOk" in params:
         expected.add("existOk")
     if operation=="managed-upload" and "requestId" in params:
@@ -582,11 +795,31 @@ def handle(handler, operation, url, db, user):
         raise ApiError(400,"上传请求编号无效")
     if "expectedActorId" in data and data["expectedActorId"] != user["id"]:
         raise ApiError(409, "当前登录账号已变化，请刷新资料列表")
-    access = business.require_file_access(db, user, data["projectId"], upload=operation in ("managed-upload","managed-folder"))
+    access = business.require_file_access(db, user, data["projectId"], upload=operation in ("managed-upload","managed-folder","managed-preflight"))
     project = access["id"]
+    proof=handler.headers.get("X-Workbench-Review")
+    approval=None
+    protected=material_intake.protected(db,project)
+    if operation=="managed-folder" and protected:
+        raise ApiError(403,"受保护项目不接收原始目录。")
+    if operation in ("managed-upload","managed-preflight") and (protected or proof or operation=="managed-preflight"):
+        if not protected:
+            raise ApiError(403,"请将脱敏包提交到签发时指定的受保护项目。")
+        actor=business.session(db,user)
+        scope=_upload_scope(actor,data.get("visibility"))
+        approval=material_intake.verify(proof,project,user["id"],scope)
+        safe_name="脱敏副本-"+approval["request"]+".pdf"
+        if operation=="managed-preflight":
+            if handler.headers.get("Transfer-Encoding") or handler.headers.get("Content-Length","0")!="0":
+                raise ApiError(400,"预检不接收文件正文。")
+            return handler.write_json(200,{"actorId":user["id"],"requestId":approval["request"],
+                                           "name":safe_name,"sha256":approval["sha256"],"visibility":scope})
+        if (folder not in (None,"root") or data.get("requestId")!=approval["request"]
+                or data.get("name")!=safe_name or data.get("expectedActorId")!=actor["id"]):
+            raise ApiError(403,"请选择复审通过的当前项目副本包。")
     if operation == "managed-visibility" and (access["access"] != "manager" or access["archived"]):
         raise ApiError(403, "需由可编辑项目的负责人调整可见范围")
-    if operation in {"managed-source","managed-visibility","managed-preview","managed-page"}:
+    if operation in file_operations:
         _, file_id = key_values({"projectId": project, "fileId": data["id"]})
         require_reference(db, user, project, file_id)
     cloud = project_cloud(db, project, None)
@@ -595,7 +828,13 @@ def handle(handler, operation, url, db, user):
             raise ApiError(404, "当前项目未启用工作台云盘接口")
         return handler.write_json(200, {"managed": False})
     if operation == "managed-files":
-        return handler.write_json(200,_listing(db,user,project,cloud,folder))
+        if "fileId" in data:
+            key_values({"projectId":project,"fileId":data["fileId"]})
+        return handler.write_json(200,_listing(db,user,project,cloud,folder,data.get("fileId")))
+    if operation in ("managed-copy","managed-unshare"):
+        if operation=="managed-copy" and data["mode"] not in ("preview","download"):
+            raise ApiError(400,"副本操作无效")
+        return case_redact.access_copy(handler,db,user,project,cloud,data["copy"],data.get("mode","revoke"))
     if operation=="managed-folder":
         if (not valid_name(data["name"]) or data.get("existOk","0") not in ("0","1") or
                 handler.headers.get("Transfer-Encoding") or handler.headers.get("Content-Length","0")!="0"):
@@ -618,6 +857,11 @@ def handle(handler, operation, url, db, user):
         if size > UPLOAD_LIMIT_MIB * 1024 * 1024:
             raise ApiError(413, f"单份资料不能超过 {UPLOAD_LIMIT_MIB} MiB")
         with _upload_body(handler.rfile, size) as body:
+            if approval:
+                routes=material_intake.unpack(body,approval)
+                size=approval["size"]
+            filing=file_classification.classify_stream(data["name"],body,size)
+            body.seek(0)
             request_id=data.get("requestId")
             parent=folder or folders.ROOT
             if request_id:
@@ -627,6 +871,8 @@ def handle(handler, operation, url, db, user):
                 business.require_file_access(db, user, project, upload=True)
                 actor = business.session(db,user)
                 scope = _upload_scope(actor, data.get("visibility"))
+                if approval:
+                    material_intake.verify(proof,project,actor["id"],scope)
                 submission = scope == "submission"
                 if parent!=folders.ROOT:
                     rows=folders.policies(db,project)
@@ -651,15 +897,31 @@ def handle(handler, operation, url, db, user):
                 if submission:
                     token=folders.private_token(db,"upload",*request_key) if request_id else None
                     name=_submission_name(name,token)
+                elif request_id:
+                    # 同名材料可能由不同的律师分别提交。保留原显示名，不覆盖其他来源。
+                    import case_catalog
+                    if case_catalog.enabled(db,project) and db.execute("""SELECT 1 FROM managed_upload_requests
+                        WHERE project=? AND actor<>? AND json_extract(fingerprint,'$[0]')=?
+                        AND json_extract(fingerprint,'$[1]')=? AND json_extract(fingerprint,'$[2]')<>'submission'
+                        LIMIT 1""",(project,actor["id"],parent,name)).fetchone():
+                        name=_submission_name(name,folders.private_token(db,"upload",*request_key))
                 business.append_audit(db,user,"cloud.upload.request",project,"",data["name"])
-                file=cloud.upload(name,body,size,parent) if parent!=folders.ROOT else cloud.upload(name,body,size)
+                if approval:
+                    file=cloud.upload(name,body,size,approval=approval)
+                    db.execute("INSERT INTO intake_approved VALUES(?,?,?,?,?,?,?)",
+                               (project,file["id"],file["etag"],name,digest,approval["review"],routes))
+                else:
+                    file=cloud.upload(name,body,size,parent) if parent!=folders.ROOT else cloud.upload(name,body,size)
                 db.execute("""INSERT INTO managed_file_access(project,file,visibility,uploadedBy,uploadedAt,submitterId,displayName)
                               VALUES (?,?,?,?,?,?,?)""", (project,file["id"],scope,actor["name"],business._now(),
-                                  actor["id"] if submission else None,data["name"] if submission else None))
+                                  actor["id"] if submission else None,data["name"] if submission or name!=data["name"] else None))
                 db.execute("""INSERT INTO project_files(project,file,bound_etag) VALUES (?,?,?)
                               ON CONFLICT(project,file) DO UPDATE SET bound_etag=excluded.bound_etag""",
                            (project,file["id"],file["etag"]))
                 db.execute("INSERT OR IGNORE INTO manual_sources(project,file) VALUES (?,?)", (project,file["id"]))
+                import case_catalog
+                file_classification.put_initial(db,project,file["id"],file["etag"],filing,
+                                                queue=case_catalog.enabled(db,project))
                 business.append_audit(db, user, "cloud.upload", project, file["id"], f'{data["name"]} · 版本 {file["etag"]}')
                 if request_id:
                     db.execute("INSERT INTO managed_upload_requests VALUES(?,?,?,?,?,?)",
@@ -673,8 +935,30 @@ def handle(handler, operation, url, db, user):
     meta = dict(display_metadata(db,project,file_id,cloud.metadata(file_id)), id=file_id)
     if not same_version(meta["etag"], data["etag"]):
         raise ApiError(409, "原件已更新，请刷新资料列表")
+    if operation=="managed-redact":
+        return case_redact.generate(handler,db,user,project,cloud,meta)
+    if operation=="managed-archive-index":
+        return _index_original(handler,db,user,project,cloud,meta)
+    if operation=="managed-retry":
+        if handler.headers.get("Transfer-Encoding") or handler.headers.get("Content-Length","0")!="0":
+            raise ApiError(400,"重试请求应为空")
+        material_intake.retry(db,user,project,meta,data["step"])
+        return handler.write_json(202,{"actorId":user["id"],"queued":True})
     if operation == "managed-preview":
-        return _preview(handler, db, user, project, cloud, meta)
+        import case_catalog
+        if not case_catalog.enabled(db,project):
+            return _preview(handler, db, user, project, cloud, meta)
+        key=project,file_id,meta["etag"]
+        with business._transaction(db,True):
+            token=material_intake.lease(db,key,"preview")
+        state="failed"
+        try:
+            result=_preview(handler,db,user,project,cloud,meta)
+            state="ready"
+            return result
+        finally:
+            with business._transaction(db,True):
+                material_intake.finish(db,key,"preview",token,state)
     if operation == "managed-page":
         import review_anchor
         if not re.fullmatch(r"[1-9][0-9]{0,4}|100000", data["page"]) or Path(meta["name"]).suffix.lower() != ".pdf":
@@ -682,8 +966,7 @@ def handle(handler, operation, url, db, user):
         if not _preview_slots.acquire(blocking=False):
             raise ApiError(503, "原页预览正忙，请稍后重试")
         try:
-            body = review_anchor.read_version(cloud, meta, meta["name"])
-            result = review_anchor.pdf_page(body, int(data["page"]), render=True)
+            result = review_anchor.version_page(cloud, meta, int(data["page"]), render=True)
             with business._transaction(db, True):
                 business.require_file_access(db, user, project)
                 require_reference(db, user, project, file_id)
@@ -718,9 +1001,10 @@ def handle(handler, operation, url, db, user):
             business.require_file_access(db, user, project)
             require_reference(db, user, project, file_id)
             business.append_audit(db, user, "cloud.download", project, file_id, f'{meta["name"]} · 版本 {meta["etag"]}')
+        name = case_redact.display_text(meta["name"]) if getattr(handler,"_case_output",False) is True else meta["name"]
         handler.send_response(200)
         handler.send_header("Content-Type", "application/octet-stream")
-        handler.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(meta["name"], safe=""))
+        handler.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(name, safe=""))
         handler.send_header("Cache-Control", "private, no-store")
         handler.send_header("X-Content-Type-Options", "nosniff")
         if res.getheader("Content-Length", "").isdigit():

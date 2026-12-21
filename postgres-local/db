@@ -1,0 +1,45 @@
+#!/bin/bash
+set -eu
+umask 077
+cd "$(dirname "$0")"
+base="$HOME/Library/Application Support/ZRLocalPG"
+bin=/opt/homebrew/opt/postgresql@16/bin
+export PGHOST="$base/socket" PGPORT=55439 PGUSER="$(id -un)" PGDATABASE=zr_workbench
+export PYTHONPATH="$base/deps"
+# The login item and the double-click launcher do not inherit terminal settings.
+if [ -z "${ZR_DEPLOYMENT:-}" ] && [ -f "$base/deployment.json" ]; then
+ export ZR_DEPLOYMENT="$base/deployment.json"
+fi
+export ZR_PRIVACY_RULES="${ZR_PRIVACY_RULES:-$base/privacy.json}"
+export ZR_DEEPSEEK_KEY_FILE="${ZR_DEEPSEEK_KEY_FILE:-$base/deepseek.key}"
+py="${ZR_PYTHON:-$base/venv/bin/python3}"
+if [ -z "${ZR_PYTHON:-}" ] && [ ! -x "$py" ]; then
+ py="$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3"
+fi
+case "${1:-status}" in
+start)
+ chmod 700 "$base"
+ mkdir -p "$PGHOST" "$base/backups"
+ if [ ! -f "$base/data/PG_VERSION" ]; then
+ "$bin/initdb" -D "$base/data" --auth-local=peer --auth-host=reject --locale=C -E UTF8 --data-checksums
+ cat >> "$base/data/postgresql.conf" <<EOF
+listen_addresses = ''
+unix_socket_directories = '$PGHOST'
+unix_socket_permissions = 0700
+port = 55439
+timezone = 'Asia/Shanghai'
+max_connections = 25
+shared_buffers = '64MB'
+log_min_error_statement = 'panic'
+log_parameter_max_length_on_error = 0
+EOF
+ fi
+ "$bin/pg_ctl" -D "$base/data" status >/dev/null || "$bin/pg_ctl" -D "$base/data" -l "$base/server.log" -w start
+ if ! "$bin/psql" -X -At -d postgres -c "select datname from pg_database where datname='zr_workbench'" | grep -qx zr_workbench; then "$bin/createdb" zr_workbench; fi;;
+status) "$bin/pg_ctl" -D "$base/data" status;;
+stop) "$bin/pg_ctl" -D "$base/data" -w stop;;
+sql) shift; exec "$bin/psql" -X -v ON_ERROR_STOP=1 "$@";;
+py) shift; exec "$py" -B "$@";;
+backup) file="$base/backups/zr-$(date +%Y%m%d-%H%M%S).dump"; "$bin/pg_dump" -Fc -f "$file" "$PGDATABASE"; echo "$file";;
+*) exit 2;;
+esac

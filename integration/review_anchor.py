@@ -48,8 +48,11 @@ def checked(value, location):
 def pdf_page(body, page, *, render):
     """Poppler applies CropBox and rotation before scaling the selected page."""
     with tempfile.TemporaryDirectory() as tmp:
-        source = Path(tmp, "file.pdf")
-        source.write_bytes(body)
+        if isinstance(body, Path):
+            source = body
+        else:
+            source = Path(tmp, "file.pdf")
+            source.write_bytes(body)
         try:
             info = subprocess.run(["pdfinfo", str(source)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                   check=True, timeout=12)
@@ -71,6 +74,29 @@ def pdf_page(body, page, *, render):
             "image":"data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")}
 
 
+def version_page(cloud, meta, page, *, render):
+    from managed_space import UPLOAD_LIMIT_MIB
+    from office_ingest import size_limit
+    size = meta.get("size")
+    if size is not None and size <= size_limit(meta["name"]):
+        return pdf_page(read_version(cloud, meta, meta["name"]), page, render=render)
+    limit = UPLOAD_LIMIT_MIB * 1024 * 1024
+    if size is not None and size > limit:
+        raise ApiError(413, "原件超过页面预览上限，可下载查阅")
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp, "source.pdf")
+        copied = 0
+        with source.open("wb") as target, cloud.download(meta["id"], meta["etag"]) as response:
+            while block := response.read(1024 * 1024):
+                copied += len(block)
+                if copied > limit:
+                    raise ApiError(413, "原件超过页面预览上限，可下载查阅")
+                target.write(block)
+        if size is not None and copied != size:
+            raise ApiError(502, "原件传输不完整，请重新打开")
+        return pdf_page(source, page, render=render)
+
+
 def read_version(cloud, meta, name):
     from office_ingest import size_limit
     limit = size_limit(name)
@@ -83,18 +109,26 @@ def read_version(cloud, meta, name):
     return body
 
 
-def verify(cloud, meta, name, location, anchor):
+def verify(cloud, meta, name, location, anchor, *, masked=False):
     from analysis import _segments, AnalysisError
-    body = read_version(cloud, meta, name)
     if anchor["kind"] == "page":
         if Path(name).suffix.lower() != ".pdf":
             raise ApiError(400, "此文件没有 PDF 原页")
-        pdf_page(body, anchor["page"], render=False)
+        version_page(cloud, meta, anchor["page"], render=False)
         return
+    body = read_version(cloud, meta, name)
     try:
         segments = _segments(name, body, allow_ocr=False, cell_locations=True)
     except AnalysisError as exc:
         raise ApiError(exc.status, "无法核对原文，请下载后手工记录位置") from None
     start, quote = anchor["start"], anchor["quote"]
-    if segments.get(location, "")[start:start+len(quote)] != quote:
+    if masked:
+        from case_redact import display_lines
+        lines = display_lines([{"location":k,"text":v} for k,v in segments.items()])
+        matches = [line["text"] for line in lines if line["location"]==location]
+        # Two sheets may have the same label after masking; never guess which one.
+        source = matches[0] if len(matches)==1 else ""
+    else:
+        source = segments.get(location,"")
+    if source[start:start+len(quote)] != quote:
         raise ApiError(409, "引文与此版本的位置不符，请重新选取")

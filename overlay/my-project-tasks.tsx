@@ -1,74 +1,36 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ChevronRight } from "lucide-react";
+import {useState} from "react";
+import {ChevronRight} from "lucide-react";
+import {rankTasks, setViewParams, taskHref} from "./workboard-model";
+import type {Snapshot} from "./workboard-model";
 
-type Project = {id:string; name:string; archived:boolean; managedFiles?:boolean};
-type Task = {id:string; kind?:"file"|"action"; title:string; assigneeId:string; dueDate:string; state:string; canSubmit:boolean; canReview:boolean};
-type Board = {actorId:string; nodes:{id:string; title:string; tasks:Task[];updates?:{at:string;actorName:string;note:string}[]}[]};
-type Item = {project:string; node:string; nodeTitle:string; task:Task};
-
-const taskLink=(project:string,task?:string)=>"/workbench/?"+new URLSearchParams(
-  task?{view:"followup",project,task}:{view:"followup",project});
-
-type Update={project:string;node:string;title:string;note:string;at:string;actorName:string};
-export default function MyProjectTasks({projects,role,actorId,onSessionChange}:{
-  projects:Project[];role:string; actorId:string; onSessionChange:()=>void;
-}){
-  const ids=JSON.stringify(projects.filter(p=>p.managedFiles&&!p.archived).map(p=>p.id));
-  const [rows,setRows]=useState<Item[]|null>(null);
-  const [updates,setUpdates]=useState<Update[]>([]),[overdue,setOverdue]=useState<{project:string;count:number}[]>([]);
-  const client=role==="client",lead=role==="manager"||role==="admin";
-  const day=new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Shanghai"}).format(new Date());
-  const [failed,setFailed]=useState(false);
-  const [all,setAll]=useState(false),[allUpdates,setAllUpdates]=useState(false);
-  useEffect(()=>{
-    const projectsToRead:string[]=JSON.parse(ids);
-    if(!projectsToRead.length)return;
-    let controller:AbortController|undefined;
-    async function refresh(){
-      controller?.abort();
-      const run=new AbortController(); controller=run;
-      try{
-        const groups=await Promise.all(projectsToRead.map(async project=>{
-          const res=await fetch("/workbench-api/case-nodes?"+new URLSearchParams({projectId:project}),{cache:"no-store",signal:run.signal});
-          if(res.status===401){if(!run.signal.aborted)onSessionChange();throw new Error();}
-          if(!res.ok)throw new Error();
-          const board:Board=await res.json();
-          if(board.actorId!==actorId){if(!run.signal.aborted)onSessionChange();throw new Error();}
-          const overdueCount=board.nodes.flatMap(n=>n.tasks).filter(t=>t.dueDate&&t.dueDate<day&&t.state!=="done").length;
-          return {project,overdueCount,updates:board.nodes.flatMap(n=>(n.updates||[]).map(u=>({...u,project,node:n.id,title:n.title}))),items:board.nodes.flatMap(n=>n.tasks.filter(t=>t.canReview||(t.assigneeId===actorId&&t.canSubmit))
-            .map(task=>({project,node:n.id,nodeTitle:n.title,task})))};
-        }));
-        if(run.signal.aborted)return;
-        const priority=(t:Task)=>lead&&t.canReview?0:t.dueDate&&t.dueDate<day?1:t.dueDate===day?2:t.state==="returned"?3:4;
-        const items=groups.flatMap(g=>g.items).sort((a,b)=>priority(a.task)-priority(b.task)||(a.task.dueDate||"9999").localeCompare(b.task.dueDate||"9999")||a.task.title.localeCompare(b.task.title,"zh-CN"));
-        setUpdates(groups.flatMap(g=>g.updates).sort((a,b)=>b.at.localeCompare(a.at)));
-        setOverdue(groups.filter(g=>g.overdueCount).map(g=>({project:g.project,count:g.overdueCount})));
-        setRows(items);setFailed(false);
-      }catch{if(!run.signal.aborted){setRows(null);setFailed(true);}}
-    }
-    const focus=()=>{if(!document.hidden)void refresh();};
-    void refresh();
-    const timer=window.setInterval(focus,30000);
-    window.addEventListener("focus",focus);
-    return ()=>{controller?.abort();clearInterval(timer);window.removeEventListener("focus",focus);};
-  },[ids,actorId,onSessionChange,lead,day]);
-  if(ids==="[]")return null;
-  return <section className="pw-panel pw-worklist" aria-label="我的项目待办">
-    <div className="pw-spread"><h2>{client?"我需要办理的事项":lead?"待我办理与复核":"我的项目待办"}</h2>
-      {rows&&projects.length===1&&<a className="pw-link" href={taskLink(projects[0].id)}>项目跟进 →</a>}</div>
-    {lead&&rows&&overdue.length>0&&<div className="jr-overdue">{overdue.map(p=><a key={p.project} href={"/workbench/?"+new URLSearchParams({view:"followup",project:p.project,scope:"all",due:"overdue"})}>团队逾期 {p.count} 项 →</a>)}</div>}
-    {failed?<p role="alert">待办暂未载入，请刷新工作台。</p>:rows===null?<p role="status">正在读取待办…</p>:rows.length===0?
-      <p className="pw-hint">当前范围没有需要你办理或复核的事项。</p>:
-      <ul className="pw-queue-list">{(all?rows:rows.slice(0,5)).map(({project,nodeTitle,task})=>
-        <li key={project+"/"+task.id}><a className="pw-queue-item" href={taskLink(project,task.id)}>
-          <span className={"pw-queue-marker"+(task.dueDate&&task.dueDate<day?" pw-queue-overdue":"")}><time dateTime={task.dueDate}>{task.dueDate?task.dueDate.slice(5).replace("-","/"):"—"}</time><small>{task.dueDate&&task.dueDate<day?"已逾期 · ":task.dueDate===day?"今天到期 · ":""}{task.canReview?"待复核":task.state==="returned"?"待补正":task.kind==="file"?"待交材料":"待办理"}</small></span>
-          <span className="pw-queue-copy"><strong>{task.title}</strong><small>{[projects.find(p=>p.id===project)?.name,nodeTitle].filter(Boolean).join(" · ")}</small></span><ChevronRight size={15} aria-hidden="true"/>
-        </a></li>)}</ul>}
-    {!!rows&&rows.length>5&&<button type="button" className="pw-link" aria-expanded={all} onClick={()=>setAll(!all)}>{all?"收起":"查看全部 "+rows.length+" 项"}</button>}
-    {client&&rows&&<section className="jr-published"><h3>已发布进展</h3>
-      {updates.length?<ul className="jr-history">{(allUpdates?updates:updates.slice(0,3)).map((u,i)=><li key={u.node+u.at+i}><time>{u.at.slice(0,10)}</time><div><strong>{u.title}</strong><p>{u.note}</p><small>{u.actorName}</small></div><a className="pw-link" href={"/workbench/?"+new URLSearchParams({view:"followup",project:u.project,node:u.node})}>查看节点</a></li>)}</ul>:<p className="pw-hint">尚无已发布给你的节点进展。</p>}
-      {updates.length>3&&<button className="pw-link" onClick={()=>setAllUpdates(!allUpdates)}>{allUpdates?"收起进展":"查看全部进展"}</button>}</section>}
+export default function MyProjectTasks({snapshots,role,today,error,reload}:{snapshots:Snapshot[]|null;role:string;today:string;error:string;reload:()=>void}){
+  const [all,setAll]=useState(()=>typeof window!=="undefined"&&new URLSearchParams(location.search).get("wbAll")==="1");
+  const [team,setTeam]=useState(()=>typeof window!=="undefined"&&new URLSearchParams(location.search).get("wbScope")==="team");
+  const lead=role==="manager"||role==="admin";
+  const teamView=lead&&team;
+  const rows=rankTasks((snapshots||[]).flatMap(s=>(teamView?s.tasks.filter(t=>t.state!=="done"):s.personal.items).map(task=>({project:s.project,task}))));
+  const incomplete=snapshots?.some(s=>s.sourceUnavailable);
+  const expired=rows.filter(r=>r.task.dueDate&&r.task.dueDate<today).length;
+  const title=teamView?"团队待办":role==="client"?"我需要办理的事项":"我的待办";
+  function toggle(){setAll(!all);setViewParams({wbAll:!all?"1":""});}
+  return <section className="wb-card wb-inbox" aria-labelledby="wb-inbox-heading">
+    <header className="wb-heading"><h2 id="wb-inbox-heading" tabIndex={-1}>{title}</h2>{lead?<label className="wb-scope">范围 <select aria-label="待办范围" value={teamView?"team":"me"} onChange={e=>{setTeam(e.target.value==="team");setAll(false);setViewParams({wbScope:e.target.value,wbAll:""});}}><option value="me">本人</option><option value="team">团队</option></select></label>:<small>{role==="client"?"委托人":"经办律师"}</small>}</header>
+    {error?<div role="alert" className="wb-empty">{error} <button className="pw-link" onClick={reload}>重试</button></div>:!snapshots?<p role="status" className="wb-empty">正在读取待办…</p>:<>
+      {incomplete&&<p className="wb-notice" role="status">部分关联原件暂未载入，以下为当前可核对的事项。 <button className="pw-link" onClick={reload}>重试</button></p>}
+      <div className="wb-inbox-body">
+        <div className="wb-total"><span>{teamView?"待办理事项":role==="client"?"待提交与补正":"待办理与复核"}</span>
+          <button className="wb-number" aria-controls="wb-task-rows" aria-expanded={all} aria-label={"查看全部 "+rows.length+" 项"} onClick={toggle}>{incomplete&&!rows.length?"—":rows.length}<small>项</small></button>
+          {expired>0&&<span className="wb-overdue">逾期 {expired} 项</span>}
+          {rows.length>0&&<button className="pw-link wb-all" onClick={toggle} aria-expanded={all} aria-controls="wb-task-rows">{all?"收起列表":"查看全部 "+rows.length+" 项"} <ChevronRight size={14}/></button>}
+        </div>
+        <ul className="wb-task-list" id="wb-task-rows">{(all?rows:rows.slice(0,5)).map(({project,task:t})=>{
+          const due=t.dueDate, label=due?(due<today?"逾期":due===today?"今天":"到期"):"期限待定";
+          const action=t.canReview?"待复核":t.state==="returned"?"待补正":t.kind==="file"?"待交材料":"待办理";
+          return <li key={project+"/"+t.id}><a id={"wb-task-"+t.id} data-wb-focus="task" href={taskHref(project,t.id)}><span><strong>{t.title}</strong><small>{[t.nodeTitle,action].filter(Boolean).join(" · ")}</small></span><time dateTime={due||undefined} data-late={!!due&&due<today}>{due&&due.slice(5).replace("-","/")+" · "}{label}</time><ChevronRight size={15}/></a></li>;
+        })}{rows.length===0&&<li className="wb-empty">{incomplete?"部分待办暂未载入。":teamView?"团队当前没有待办。":"当前没有需要你办理的事项。"}</li>}</ul>
+      </div>
+    </>}
   </section>;
 }

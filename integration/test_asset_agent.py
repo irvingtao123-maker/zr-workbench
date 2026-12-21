@@ -169,6 +169,131 @@ class AgentTest(unittest.TestCase):
         outbound.assert_not_called()
         self.assertEqual(self.db.execute("SELECT enabled,state FROM asset_public_jobs").fetchone()[:],(0,"stale"))
 
+    def _watch(self):
+        import claim_progress
+        import project_journal
+        claim_progress.init(self.db)
+        project_journal.init(self.db)
+        self.db.commit()
+        self.cloud.find_files=lambda ids: [self.cloud.meta[i] for i in ids if i in self.cloud.meta]
+        self.patch(patch("managed_workflow.project_cloud",return_value=self.cloud))
+        return self.auth()
+
+    def _journal(self,uid="manager",**fields):
+        import project_journal
+        payload=dict(projectId="P",expectedActorId=uid)
+        if not fields:
+            fields["view"]="work"
+        return project_journal.dispatch(self.db,self.users[uid],"journal","POST" if "action" in fields else "GET",payload|fields)
+
+    def _tick(self, *hits):
+        with self.db:
+            self.db.execute("UPDATE asset_public_jobs SET nextAt=0")
+        with patch.object(asset_agent.public,"research",return_value={"complete":True,"sources":hits}) as outbound:
+            asset_agent.public_tick(self.db,"P",self.cloud,self.cloud.meta)
+            outbound.assert_called_once()
+
+    def test_auction_reposts_and_changes_alert_once_and_do_not_book_assets(self):
+        pid=self._watch()
+        original=dict(id="a",auctionId="ab12",sha256="one",title="仓库拍卖公告",status="待核",quote="拍卖范围详见附件")
+        repost=dict(original,id="b",sha256="two",url="https://example.org/b")
+        self._tick(original,repost)
+        self._tick(repost,original)
+        sources=self.call()["publicResearch"][pid]["results"]["sources"]
+        self.assertEqual({s["alertKind"] for s in sources},{"new","duplicate"})
+        self.assertEqual(len({s["alertId"] for s in sources}),1)
+        self.assertEqual(len(self._journal()["alerts"]),1)
+        self.assertFalse(self._journal("viewer")["alerts"])
+        self.assertEqual(self._journal()["alerts"][0]["sourceCount"],2)
+        for count,title in enumerate(("拍卖中止公告","拍卖恢复公告","拍卖公告失效"),2):
+            update=dict(original,id="new",title=title,sha256=title)
+            self._tick(update)
+            self._tick(update)
+            self.assertEqual(len(self._journal(view="report",period="week")["alerts"]),count)
+        report=self._journal(view="report",period="week")
+        self.assertEqual(sorted(a["kind"] for a in report["alerts"]),["expired","new","updated","updated"])
+        self.assertEqual(report["summary"]["leads"],4)
+        self.assertEqual(report["summary"]["completed"],0)
+        for table in ("biz_entries","case_actions","asset_public_decisions"):
+            self.assertFalse(self.db.execute("SELECT 1 FROM "+table).fetchone())
+
+    def test_reposts_share_task_and_review_evidence_journal_and_revocation(self):
+        pid=self._watch()
+        original=dict(id="a",sha256="one",title="拍卖公告",quote="标的清单见附件",url="https://example.org/a")
+        self._tick(original,dict(original,id="b",url="https://example.org/b"))
+        args=dict(productId=pid,sourceId="b",digest="one",decision="accept",revision=1,
+                  assigneeId="other",dueDate="2027-01-05",requirement="核实标的是否属于该产品")
+        with self.assertRaises(server.ApiError):
+            self.call("manager","decide-public",**(args|dict(assigneeId="client")))
+        first=self.call("manager","decide-public",**args)
+        self.assertEqual(self.call("manager","decide-public",**(args|dict(sourceId="a"))),first)
+        tid=first["taskId"]
+        current=self._journal("other")
+        self.assertEqual([a["taskId"] for a in current["alerts"]],[tid])
+        self.assertEqual([t["id"] for t in current["tasks"]],[tid])
+        self.assertIn(args["requirement"],current["tasks"][0]["note"])
+        self.assertEqual(current["tasks"][0]["assigneeId"],"other")
+        self.assertEqual(current["tasks"][0]["dueDate"],"2027-01-05")
+        self.call("other","submit",case_nodes,taskId=tid,version=1,note="已核公告，尚无清单")
+        self.call("manager","return",case_nodes,taskId=tid,version=2,note="补清单")
+        self.call("other","submit",case_nodes,taskId=tid,version=3,note="核验附件",fileId="statement",etag="v1")
+        self.cloud.denied.add("statement")
+        with self.assertRaises(server.ApiError):
+            self.call("manager","confirm",case_nodes,taskId=tid,version=4)
+        self.cloud.denied.clear()
+        self.call("manager","confirm",case_nodes,taskId=tid,version=4,note="已复核，成交待查")
+        sources=self.call()["publicResearch"][pid]["results"]["sources"]
+        self.assertEqual({s["task"]["conclusion"] for s in sources},{"已复核，成交待查"})
+        self.assertEqual({s["task"]["reviewerName"] for s in sources},{"manager"})
+        self.assertEqual({s["task"]["evidence"]["fileId"] for s in sources},{"statement"})
+        self.cloud.denied.add("statement")
+        redacted=self.call()["publicResearch"][pid]["results"]["sources"][0]["task"]
+        self.assertTrue(redacted["evidenceUnavailable"])
+        self.assertFalse(redacted["conclusion"])
+        self.assertNotIn("evidence",redacted)
+        self.cloud.denied.clear()
+        report=self._journal(view="report",period="week")
+        self.assertEqual((report["summary"]["leads"],report["summary"]["completed"]),(1,1))
+        self.assertEqual(len(report["events"]),5)
+        self.assertEqual({e["fileId"] for e in report["tasks"][0]["evidence"]},{"contract","statement"})
+        approved=self._journal(action="approve-report",period="week",fingerprint=report["fingerprint"])
+        self.cloud.denied.add("contract")
+        self.assertEqual(self._journal()["alerts"],[])
+        self.cloud.denied.clear()
+        self.call("manager","revoke-public",productId=pid,revision=1)
+        self.assertFalse(self._journal()["alerts"])
+        self.assertFalse(self._journal()["tasks"])
+        self.assertFalse(self.call("law",module=case_nodes,fileId="contract")["notes"])
+        with self.assertRaises(business.BusinessError):
+            self._journal(action="export-report",reportId=approved["id"])
+        with self.assertRaises(server.ApiError):
+            self.call("manager","reassign",case_nodes,taskId=tid,version=5,assigneeId="law")
+
+    def test_disclosure_review_keeps_evidence_and_creates_one_private_task_per_version(self):
+        pid=self.auth()
+        source=dict(id="bulletin",sha256="edition1",title="合同履行公告",page=3,quote="相关进展",
+                    url="https://example.com/report.pdf",publishedAt="2023-03-17",retrievedAt="2026-01-02")
+        self.patch(patch.object(asset_agent.public,"research",return_value={"complete":True,"sources":[source]}))
+        asset_agent.public_tick(self.db,"P",self.cloud,self.cloud.meta)
+        args=dict(productId=pid,sourceId=source["id"],digest=source["sha256"],revision=1,decision="accept")
+        with self.assertRaises(business.BusinessError):
+            self.call("viewer","decide-public",**args)
+        with self.assertRaises(server.ApiError):
+            self.call(action="decide-public",**(args|{"digest":"stale"}))
+        first=self.call(action="decide-public",**args)
+        self.assertEqual(first,self.call(action="decide-public",**args))
+        pub=self.call()["publicResearch"][pid]
+        self.assertEqual(pub["runs"][0]["added"],1)
+        self.assertEqual(pub["results"]["sources"][0]["taskId"],first["taskId"])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM case_actions").fetchone()[0],1)
+        note=self.db.execute("SELECT file,note FROM case_file_notes").fetchone()
+        self.assertEqual(note["file"],"contract")
+        self.assertIn(source["url"],note["note"])
+        with self.assertRaises(server.ApiError):
+            self.call(action="decide-public",**(args|{"decision":"dismiss"}))
+        self.call("manager","revoke-public",productId=pid,revision=1)
+        self.assertEqual(self.call()["publicResearch"][pid]["results"],{})
+
     def test_demote_then_restore_does_not_revive_old_public_grant(self):
         self.auth()
         for access in ("viewer","manager"):

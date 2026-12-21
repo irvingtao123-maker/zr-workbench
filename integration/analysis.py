@@ -171,7 +171,7 @@ def _pdf(body, warnings, *, allow_ocr=True):
             warnings.append("PDF 优先提取文字层，无文字页使用本地中英文 OCR；已有文字页上的嵌图需另行核对。")
 
 
-def _segments(name, body, warnings=None, *, allow_ocr=True, cell_locations=False):
+def _segments(name, body, warnings=None, *, allow_ocr=True, cell_locations=False, local_discovery=False):
     if warnings is None:
         warnings = []
     if not isinstance(name, str) or not isinstance(body, bytes) or not body:
@@ -210,7 +210,10 @@ def _segments(name, body, warnings=None, *, allow_ocr=True, cell_locations=False
         if loc in segments:
             raise AnalysisError("文件含重复的段落或行位置，无法可靠引用。")
         total += len(text) + len(loc)
-        if total > MAX_CHARS or len(segments) >= 3000:
+        if local_discovery:
+            if total > 4_000_000 or len(segments)>=100_000 or len(text)>60_000:
+                raise AnalysisError("超出单卷本地阅读上限，请分卷处理。",413)
+        elif total > MAX_CHARS or len(segments) >= 3000:
             raise AnalysisError("提取文本超过 60,000 字符或 3,000 个位置，请拆分后分析。", 413)
         segments[loc] = text
     if not segments:

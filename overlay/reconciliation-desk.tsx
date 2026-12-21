@@ -2,8 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import AssetSankey from "./asset-sankey";
-import type { FlowEdge } from "./asset-register";
+import FlowView from "./asset-flow-view";
 import "./reconciliation.css";
 
 type FileInfo={id:string;name:string;etag:string};
@@ -19,7 +18,7 @@ type Snapshot={files:FileInfo[];transactions:Transaction[];count:number;candidat
 type Props={projectId:string;actorId:string;editable:boolean;periodFor?:string};
 type Fields=Record<string,unknown>;
 type Post=<T=Record<string,unknown>>(fields:Fields)=>Promise<T>;
-const kinds:Record<string,string>={income:"实收",expense:"实付",internal:"内部调拨",contract:"合同约定",claim:"待核余额"};
+const kinds:Record<string,string>={income:"实收",expense:"实付",internal:"内部调拨","refund-in":"收到退款","refund-out":"退回款项",contract:"合同约定",claim:"待核余额"};
 const columns:Record<string,string>={date:"日期",payer:"付款账户",payee:"收款账户",amount:"金额",credit:"流入",debit:"流出",currency:"币种",reference:"流水号",direction:"收付口径"};
 const currencyList=["CNY","HKD","USD","EUR","GBP","JPY","SGD","AUD","CAD","CHF","KRW","KWD"];
 const money=(v:string|null)=>v==null?"待补":v.replace(/\B(?=(\d{3})+(?!\d)\b)/g,",");
@@ -88,51 +87,57 @@ function Intake({project,files,periods,post,onDone}:{project:string;files:FileIn
   </form>;
 }
 
-function RouteLedger({edge,projectId,actorId,query,close}:{edge:Edge;projectId:string;actorId:string;query:Record<string,string>;close:()=>void}){
-  const [offset,setOffset]=useState(0),[rows,setRows]=useState<Snapshot|null>(null),[error,setError]=useState("");
-  useEffect(()=>{
-    const ctrl=new AbortController();
-    setRows(null);setError("");
-    const params=new URLSearchParams({...query,projectId,expectedActorId:actorId,payer:edge.payer,payee:edge.payee,currency:edge.currency,direction:edge.direction,offset:String(offset)});
-    fetch(base+"?"+params,{cache:"no-store",signal:ctrl.signal}).then(async r=>{
-      const data=await r.json();if(!r.ok)throw Error(data.error||"交易读取失败");if(!ctrl.signal.aborted)setRows(data);
-    }).catch(err=>{if(!ctrl.signal.aborted)setError(err.message)});
-    return ()=>ctrl.abort();
-  },[edge,projectId,actorId,query,offset]);
-  return <aside className="rc-route-detail"><header><h3>{edge.payer} → {edge.payee}</h3><button onClick={close}>收起明细</button></header>
-    <p>{kinds[edge.direction]} {money(edge.amount)} {edge.currency}</p>
-    {error?<p role="alert">{error}</p>:!rows?<p role="status">正在读取交易…</p>:<>
-    {rows.transactions.map(r=><article key={r.id}><strong>{money(r.amount)} {r.currency}</strong>　{r.date} · {r.reference||"未载流水号"}
-      {r.evidence.map((s,i)=><a className="rc-source" key={i} href={link(projectId,s)} target="_blank" rel="noopener noreferrer">{s.name} · {s.location}（打开原件）</a>)}</article>)}
-    <Pager start={offset} count={rows.count} change={setOffset}/></>}</aside>;
+const sharedFilters:Record<string,string>={observer:"flowObserver",currency:"flowCurrency",start:"flowStart",end:"flowEnd",topicId:"topicId"};
+function bankFilters(params:URLSearchParams){
+  return Object.fromEntries(Object.entries(sharedFilters).map(([field,urlKey])=>[field,params.get(urlKey)||params.get(field)||""]));
 }
 
 function Desk({projectId,actorId,editable,periodFor}:Props){
   const [snap,setSnap]=useState<Snapshot|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
-  const [query,setQuery]=useState<Record<string,string>>(()=>{const q=new URLSearchParams(window.location.search);return Object.fromEntries(["observer","currency"].flatMap(k=>q.get(k)?[[k,q.get(k)!]]:[]));}),[stamp,refresh]=useState(0),[tab,setTab]=useState("ledger");
+  const [query,setQuery]=useState<Record<string,string>>(()=>{const q=new URLSearchParams(window.location.search);return bankFilters(q);}),[stamp,refresh]=useState(0),[tab,setTab]=useState(()=>{const q=new URLSearchParams(window.location.search);return periodFor?"period":q.get("flowTab")||(q.has("transactionId")||q.has("topicId")?"ledger":"graph");});
   const [focus,setFocus]=useState<Candidate|null>(null),[choice,setChoice]=useState<Candidate|null>(null);
   const [checked,setChecked]=useState<string[]>([]),[note,setNote]=useState(""),[topicName,setTopicName]=useState("");
-  const [drawEdge,setDrawEdge]=useState<Edge|null>(null);
-  const defaultView=useRef(false);
+  function switchTab(value:string){
+    const url=new URL(window.location.href);
+    if(tab==="graph")setQuery(q=>({...q,...bankFilters(url.searchParams),offset:"0"}));
+    if(value==="graph"&&tab!=="graph"){
+      for(const [field,urlKey] of Object.entries(sharedFilters)){
+        const val=query[field];if(val)url.searchParams.set(urlKey,val);else url.searchParams.delete(urlKey);
+        if(field!==urlKey)url.searchParams.delete(field);
+      }
+    }
+    url.searchParams.set("flowTab",value);history.replaceState(history.state,"",url);setTab(value);
+  }
   const [intake,setIntake]=useState(false),[notice,setNotice]=useState("");
   const keys=useRef(new Map<string,string>());
   useEffect(()=>{
     const url=new URLSearchParams(window.location.search);
     const transactionId=url.get("transactionId"),topicId=url.get("topicId");
     if(periodFor)return;
-    if(transactionId){setQuery({transactionId});setExpanded(transactionId);document.getElementById("fund-ledger")?.scrollIntoView({block:"start"});}
-    else if(topicId)setQuery({topicId});
+    if(transactionId){setQuery(prev=>({...prev,transactionId}));setExpanded(transactionId);document.getElementById("fund-ledger")?.scrollIntoView({block:"start"});}
+    else if(topicId)setQuery(prev=>({...prev,topicId}));
   },[]);
-  const change=(d:Record<string,string>)=>{setQuery(q=>({...q,offset:"0",candidateOffset:"0",...d}));setDrawEdge(null);};
+  const change=(d:Record<string,string>)=>{
+    setQuery(q=>({...q,offset:"0",candidateOffset:"0",...d}));
+    const url=new URL(window.location.href);
+    for(const [field,value] of Object.entries(d)){
+      const key=sharedFilters[field];if(!key)continue;
+      if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);
+      if(field!==key)url.searchParams.delete(field);
+      for(const selection of ["flowEdge","flowAccount","flowOffset"])url.searchParams.delete(selection);
+    }
+    history.replaceState(history.state,"",url);
+  };
   const pageBase={projectId,expectedActorId:actorId};
   useEffect(()=>{
+    if(tab==="graph"&&!intake)return;
     const controller=new AbortController();setSnap(null);setError("");
     const qs=new URLSearchParams({projectId,expectedActorId:actorId,...query});
     fetch(base+"?"+qs,{cache:"no-store",signal:controller.signal}).then(async res=>{
       const body=await res.json();if(!res.ok)throw Error(body.error||"读取失败");return body as Snapshot;
-    }).then(data=>{if(!controller.signal.aborted){setSnap(data);if(!defaultView.current){defaultView.current=true;const url=new URLSearchParams(window.location.search);if(periodFor)setTab("period");else if(["graph","review","period"].includes(url.get("flowTab")||""))setTab(url.get("flowTab")!);else if(!data.count&&data.candidateCount&&!url.has("transactionId")&&!url.has("topicId"))setTab("review");}}}).catch(e=>{if(!controller.signal.aborted)setError(e.message)});
+    }).then(data=>{if(!controller.signal.aborted)setSnap(data);}).catch(e=>{if(!controller.signal.aborted)setError(e.message)});
     return ()=>controller.abort();
-  },[projectId,actorId,query,stamp,periodFor]);
+  },[projectId,actorId,query,stamp,periodFor,tab,intake]);
   const post:Post=async(fields)=>{
     const signature=JSON.stringify(fields);const requestId=keys.current.get(signature)||crypto.randomUUID();keys.current.set(signature,requestId);
     const resp=await fetch(base,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...pageBase,...fields,requestId}),cache:"no-store"});
@@ -152,11 +157,6 @@ function Desk({projectId,actorId,editable,periodFor}:Props){
     void run({action,reason:note,ids:all.map(r=>r.id),versions:Object.fromEntries(all.map(r=>[r.id,r.version]))});
   }
   function compare(r:Candidate){setFocus(r);setChoice(null);setNote("");change({compareId:r.id});setTab("review")}
-  const graphCurrency=query.graphCurrency||"";
-  const selectedCurrency=snap?.totals.some(t=>t.currency===graphCurrency)?graphCurrency:snap?.totals[0]?.currency||"CNY";
-  const paths=(snap?.edges||[]).filter(e=>e.currency===selectedCurrency);
-  const chart:FlowEdge[]=paths.map((e,i)=>({id:String(i),from:{id:"p:"+e.payer,label:e.payer,depth:0},to:{id:"q:"+e.payee,label:e.payee,depth:1},
-    amount:BigInt(e.amount.replace(".","")),movements:[]}));
   const [expanded,setExpanded]=useState("");
   const [undoRow,setUndoRow]=useState<Transaction|null>(null);
   const periods=periodFor?snap?.periods.filter(row=>row.observer===periodFor)||[]:snap?.periods||[];
@@ -164,21 +164,17 @@ function Desk({projectId,actorId,editable,periodFor}:Props){
     {!periodFor&&<header><div><h2>银行凭证登记</h2></div>{editable&&<button onClick={()=>setIntake(v=>!v)}>{intake?"收起登记":"登记凭证 / 导入"}</button>}</header>}
     {error&&<div role="alert">{error} <button onClick={()=>refresh(n=>n+1)}>刷新</button></div>}
     {notice&&<p role="status">{notice}</p>}
-    {intake&&snap&&<Intake files={snap.files} periods={snap.periods} project={projectId} post={post} onDone={()=>{setIntake(false);reset();setTab("review");refresh(n=>n+1);setNotice("已登记。")}}/>}
+    {intake&&snap&&<Intake files={snap.files} periods={snap.periods} project={projectId} post={post} onDone={()=>{setIntake(false);reset();switchTab("review");refresh(n=>n+1);setNotice("已登记。")}}/>}
     {!periodFor&&<div className="rc-tabs">{[["ledger","交易明细"],["review","凭证核对"],["graph","资金流向"],["period","账户对账"]].map(([key,title])=>
-      <button key={key} type="button" aria-pressed={key===tab} onClick={()=>setTab(key)}>{title}</button>)}</div>}
-    {snap&&<>{query.transactionId&&<button className="pw-link" onClick={()=>{setQuery({});setExpanded("");const url=new URL(window.location.href);url.searchParams.delete("transactionId");window.history.replaceState(null,"",url);}}>清除单笔定位，查看全部交易</button>}{(tab==="ledger"||tab==="graph")&&<div className="rc-toolbar"><label>调查专题<select value={query.topicId||""} onChange={e=>{setChecked([]);change({topicId:e.target.value,payer:"",payee:"",observer:"",currency:"",direction:"",start:"",end:"",graphCurrency:""})}}><option value="">全部已核</option>{snap.topics.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+      <button key={key} type="button" aria-pressed={key===tab} onClick={()=>switchTab(key)}>{title}</button>)}</div>}
+    {tab==="graph"&&<FlowView book="bank" projectId={projectId} actorId={actorId} onReview={()=>switchTab("review")}/>}
+    {snap&&tab!=="graph"&&<>{query.transactionId&&<button className="pw-link" onClick={()=>{setQuery({});setExpanded("");const url=new URL(window.location.href);url.searchParams.delete("transactionId");window.history.replaceState(null,"",url);}}>清除单笔定位，查看全部交易</button>}{tab==="ledger"&&<div className="rc-toolbar"><label>调查专题<select value={query.topicId||""} onChange={e=>{setChecked([]);change({topicId:e.target.value,payer:"",payee:"",observer:"",currency:"",direction:"",start:"",end:"",graphCurrency:""})}}><option value="">全部已核</option>{snap.topics.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
       {query.topicId&&<a href={"/workbench/?"+new URLSearchParams({view:"delivery",project:projectId,origin:"reconciliation",sourceId:query.topicId})}>生成底稿</a>}
       <label>观察主体<select value={snap.observer} onChange={e=>{setChecked([]);change({observer:e.target.value,topicId:"",payer:"",payee:""})}}>{snap.observers.map(o=><option key={o}>{o}</option>)}</select></label>
       <label>币种<select value={query.currency||""} onChange={e=>{change({currency:e.target.value,graphCurrency:""})}}><option value="">全部币种</option>{currencyList.map(c=><option key={c}>{c}</option>)}</select></label>
       <label>收付口径<select value={query.direction||""} onChange={e=>change({direction:e.target.value})}><option value="">全部</option>{Object.entries(kinds).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
       <label>期间起<input type="date" value={query.start||""} onChange={e=>change({start:e.target.value})}/></label><label>期间止<input type="date" value={query.end||""} onChange={e=>change({end:e.target.value})}/></label></div>}
-      {(tab==="ledger"||tab==="graph")&&<div className="rc-totals">{snap.totals.map(b=><div key={b.currency}><strong>{b.currency}</strong>{Object.entries(kinds).map(([k,label])=><span key={k}>{label} <b>{money(b[k])}</b></span>)}</div>)}</div>}
-      {tab==="graph"&&<><div className="rc-toolbar"><label>图示币种<select value={selectedCurrency} onChange={e=>{change({graphCurrency:e.target.value})}}>{snap.totals.map(b=><option key={b.currency}>{b.currency}</option>)}</select></label></div>
-        {paths.length?<><AssetSankey edges={chart} minorDigits={paths[0]?.amount.split(".")[1]?.length||0} selected={String(paths.indexOf(drawEdge!))} onChoose={edge=>setDrawEdge(paths[Number(edge.id)])}/>
-        <ol className="rc-routes">{paths.map((e,i)=><li key={i}><button aria-pressed={drawEdge===e} onClick={()=>setDrawEdge(e)}><span>{e.payer} → {e.payee}</span><span>{kinds[e.direction]}　<strong>{money(e.amount)}</strong> {e.currency}</span></button></li>)}</ol>
-        {drawEdge&&<RouteLedger key={JSON.stringify(drawEdge)} edge={drawEdge} projectId={projectId} actorId={actorId} query={query} close={()=>setDrawEdge(null)}/>}
-        {snap.edgeCount>100&&<p>图中列出前 100 条路径，完整交易可在明细筛选。</p>}</>:<p>暂无该币种的已核实收付。</p>}</>}
+      {tab==="ledger"&&<div className="rc-totals">{snap.totals.map(b=><div key={b.currency}><strong>{b.currency}</strong>{Object.entries(kinds).map(([k,label])=><span key={k}>{label} <b>{money(b[k])}</b></span>)}</div>)}</div>}
       {tab==="ledger"&&<>{(query.payer||query.payee)&&<button onClick={()=>change({payer:"",payee:""})}>{query.payer} → {query.payee} · 清除路径</button>}
         {snap.transactions.length?<div className="rc-scroll"><table><thead><tr><th>选入专题</th><th>日期 / 流水号</th><th>付款 → 收款</th><th>口径</th><th>金额</th><th>凭证</th></tr></thead><tbody>{snap.transactions.map(t=><tr key={t.id}>
           <td><input type="checkbox" aria-label={"选入专题 "+t.reference+" "+t.date} checked={checked.includes(t.id)} onChange={e=>setChecked(prev=>e.target.checked?[...prev,t.id]:prev.filter(i=>i!==t.id))}/></td>
@@ -199,7 +195,7 @@ function Desk({projectId,actorId,editable,periodFor}:Props){
       {tab==="period"&&<>{periods.length?<div className="rc-scroll"><table><thead><tr>{["账户 / 期间","币种","期初","流入 / 流出","应有期末","单列期末","差额","状态 / 依据"].map(h=><th key={h}>{h}</th>)}</tr></thead>
         <tbody>{periods.map(p=><tr key={p.id}><td>{p.account}<small>{p.start} 至 {p.end} · {p.observer}</small></td><td>{p.currency}</td><td>{money(p.opening)}</td><td>{money(p.income)} / {money(p.expense)}</td><td>{money(p.expected)}</td><td>{money(p.closing)}</td><td>{money(p.delta)}</td><td>{p.status} {p.missing}{p.overlap?" · 账期重叠":""}<a className="rc-source" href={link(projectId,p)}>原页 · {p.location}</a></td></tr>)}</tbody></table></div>:<p>尚未登记账户对账期间。</p>}</>}
     </>}
-    {!snap&&!error&&<p role="status">正在核对原件版本…</p>}
+    {!snap&&!error&&tab!=="graph"&&<p role="status">正在核对原件版本…</p>}
   </section>;
 }
 function Details({row,project}:{row:Candidate;project:string}){return <><strong>{row.amount} {row.currency} · {kinds[row.direction]}</strong><p>{row.payer} → {row.payee}</p><p>{row.date} · {row.reference||"无流水号"} · {row.observer}</p><Source project={project} item={row.evidence}/><blockquote>{row.evidence.quote}</blockquote></>}

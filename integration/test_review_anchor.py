@@ -3,11 +3,11 @@ from io import BytesIO
 from shutil import which
 from struct import unpack
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 from analysis import _segments
-from review_anchor import checked, pdf_page, verify
+from review_anchor import checked, pdf_page, verify, version_page
 from server import ApiError
 
 
@@ -40,6 +40,23 @@ def rotated_scan():
 
 
 class EvidencePositionTests(unittest.TestCase):
+    def test_streamed_page_validates_size_and_removes_temp_file(self):
+        cloud=Mock()
+        doc=rotated_scan()
+        cloud.download.side_effect=lambda *_:BytesIO(doc)
+        meta=dict(id="f",etag="v1",name="扫描.pdf",size=len(doc))
+        seen=[]
+        def render_file(path,page,*,render):
+            self.assertEqual(path.read_bytes(),doc)
+            seen.append(path)
+            return {"page":page}
+        with patch("office_ingest.size_limit",return_value=10), patch("review_anchor.pdf_page",render_file):
+            self.assertEqual(version_page(cloud,meta,2,render=True),{"page":2})
+            self.assertFalse(seen[0].exists())
+            with self.assertRaises(ApiError) as error:
+                version_page(cloud,meta|{"size":len(doc)+1},2,render=True)
+            self.assertEqual(error.exception.status,502)
+
     def test_docx_paragraph_and_exact_spreadsheet_coordinates(self):
         doc = packet({"word/document.xml":'<w:document xmlns:w="x"><w:body><w:p/><w:p><w:r><w:t>第二段约定</w:t></w:r></w:p></w:body></w:document>'})
         book = packet({"xl/workbook.xml":'<book xmlns:r="r"><sheet name="明细" r:id="S1"/></book>',

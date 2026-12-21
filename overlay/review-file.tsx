@@ -46,8 +46,8 @@ function TaskForm({note,choices,save,busy,cancel}:{note:Note;choices:Choices;sav
       {newNode&&<label>节点名称<input name="nodeTitle" defaultValue="阅卷跟进" maxLength={200} required/></label>}
       <div className="rf-pair"><label>经办人<select name="assignee" required defaultValue=""><option value="" disabled>选择内部成员</option>
         {choices.assignees.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-        <label>截止日<input type="date" name="due" required/></label></div>
-      <label>截止依据<input name="dueBasis" maxLength={300} required placeholder="通知条款或团队安排"/></label>
+        <label>截止日（可待定）<input type="date" name="due"/></label></div>
+      <label>截止依据<input name="dueBasis" maxLength={300} placeholder="通知条款或团队安排"/></label>
       <div className="pw-actions"><button className="pw-button main" disabled={!choices.assignees.length}>建立待办</button>
         <button className="pw-link" type="button" onClick={cancel}>取消</button></div>
     </fieldset>

@@ -7,9 +7,10 @@ import CloudEvidence, { downloadCloudSource, endCloudSession } from "./cloud-evi
 import SpaceSync from "./space-sync";
 import ManagedFiles from "./managed-files";
 import {CandidateFollowups} from "./model-permission";
-import MyProjectTasks from "./my-project-tasks";
-import {OperationsOverview, ProjectJournal} from "./project-register";
+import WorkboardHome from "./workboard-home";
+import {ProjectJournal} from "./project-register";
 import AssetWorkspace from "./asset-workspace";
+import FlowView from "./asset-flow-view";
 import {recordSourceHref,resolveProject} from "./project-context";
 import FollowupBoard from "./followup-board";
 import InvestigationDesk from "./investigation-desk";
@@ -19,10 +20,18 @@ import ReconciliationDesk from "./reconciliation-desk";
 import ReportDesk from "./report-desk";
 import {isLegalKind, LegalDesk, LegalFormFields, LegalDetail, legalFields, ReviewDecisionForm} from "./legal-register";
 import type {LegalDetails,ReviewDecision} from "./legal-register";
+import ClaimProgress from "./workboard-claim-progress";
+import CaseDesk,{isCaseDeskView} from "./asset-case-desk";
+import CaseSearch from "./case-search";
+import CaseLayout from "./case-layout";
+import ProjectEvidence from "./asset-project-evidence";
+import {workingTab} from "./asset-case-model";
+import {SubmitCaseReview,OpinionEvidence} from "./case-matters";
 import "./product.css";
+import "./case-shell.css";
 
 type User = {id: string; username: string; name: string; role: "admin"|"manager"|"lawyer"|"client"; status: "active"|"pending"|"disabled"};
-type Project = {training?:boolean; managedFiles?:boolean; id: string; name: string; description: string; archived: boolean; version: number; access: "viewer"|"submitter"|"editor"|"manager"};
+type Project = {caseWorkbench?:boolean; training?:boolean; managedFiles?:boolean; id: string; name: string; description: string; archived: boolean; version: number; access: "viewer"|"submitter"|"editor"|"manager"};
 type Kind = "asset"|"valuation"|"flow"|"action"|"event"|"claim"|"opinion"|"review"|"followup";
 type View = Kind|"overview"|"projects"|"project-files"|"evidence"|"search"|"investigation"|"delivery";
 type EntrySource = {source?:string; sourceFileId?:string; sourceEtag?:string; quote?:string; location?:string};
@@ -128,12 +137,12 @@ function route(){const s=new URLSearchParams(window.location.search);const v=(s.
 function login(){window.location.assign(api+"login?"+new URLSearchParams({return:window.location.pathname+window.location.search+window.location.hash}));}
 function LegacyAssetDesk({label,initialOpen,children}:{label:string;initialOpen:boolean;children:ReactNode}){
   const [open,setOpen]=useState(initialOpen);
-  return <details className="pw-panel" open={open} onToggle={e=>setOpen(e.currentTarget.open)}><summary>{label}</summary>{open&&children}</details>;
+  return <details id={label==="人工调查与已保存的路径"?"relation-register":undefined} className="pw-panel" open={open} onToggle={e=>setOpen(e.currentTarget.open)}><summary>{label}</summary>{open&&children}</details>;
 }
-function PreviousFollowup({children,formal,pending}:{children:ReactNode;formal:number;pending:number}){
+function PreviousFollowup({children,formal}:{children:ReactNode;formal:number}){
   const [open,setOpen]=useState(false);
   return <details className="pw-panel case-archive" onToggle={e=>setOpen(e.currentTarget.open)}>
-    <summary>跟进登记 · {formal} 条已登记{pending>0&&" · "+pending+" 条资料线索待核对"}</summary>{open&&children}
+    <summary>正式跟进登记与导出{formal>0&&" · "+formal+" 条"}</summary>{open&&children}
   </details>;
 }
 function Button({children,onClick,primary=false,disabled=false}:{children:ReactNode;onClick:()=>void;primary?:boolean;disabled?:boolean}){return <button type="button" className={"pw-button"+(primary?" main":"")} disabled={disabled} onClick={onClick}>{children}</button>}
@@ -146,9 +155,9 @@ function Empty({children}:{children:ReactNode}){return <div className="pw-empty"
 function Brand(){return <div className="pw-brand"><Layers size={25} strokeWidth={1.7} aria-hidden="true"/><span>中融<strong>项目工作台</strong></span></div>;}
 function Source({value}:{value:string}){let url:URL|undefined;try{url=new URL(value);}catch{}return url&&["https:","http:"].includes(url.protocol)?<a href={url.href} target="_blank" rel="noreferrer">{value}</a>:<>{value||"未登记"}</>;}
 function FormField({label,children,wide}:{label:string;children:ReactNode;wide?:boolean}){return <label className={"pw-field"+(wide?" pw-wide":"")}><span>{label}</span>{children}</label>}
-function EntryForm({kind,existing,projects,project,actor,onWrite,onClose}:{actor:string;kind:Kind;existing?:Entry;projects:Project[];project:string;onWrite:(fields:FormData)=>Promise<void>;onClose:()=>void}){
+function EntryForm({kind,existing,projects,project,actor,onWrite,onClose,preset}:{preset?:LegalDetails;actor:string;kind:Kind;existing?:Entry;projects:Project[];project:string;onWrite:(fields:FormData)=>Promise<void>;onClose:()=>void}){
   const spec=specs[kind];
-  const [data,set]=useState<FormData>(()=>({projectId:existing?.projectId||project||projects[0]?.id||"",type:kind,legalDetails:existing?.legalDetails,clientVisible:existing?.clientVisible===true,title:existing?.title||"",source:existing?.source||"",date:existing?.date??today(),dueDate:existing?.dueDate||"",fromParty:existing?.fromParty||"",toParty:existing?.toParty||"",amount:existing?.amount||"",auctionAmount:existing?.auctionAmount||"",cashDirection:existing?.cashDirection||"",transferRef:existing?.transferRef||"",outstandingAmount:existing?.outstandingAmount||"",assignee:existing?.assignee||"",status:existing?.status||(kind==="flow"?"待核对":spec.statuses[0]),notes:existing?.notes||""}));
+  const [data,set]=useState<FormData>(()=>({projectId:existing?.projectId||project||projects[0]?.id||"",type:kind,legalDetails:existing?.legalDetails||preset,clientVisible:existing?.clientVisible===true,title:existing?.title||(preset?.subject||"").slice(0,300),source:existing?.source||preset?.subject||"",date:existing?.date??today(),dueDate:existing?.dueDate||"",fromParty:existing?.fromParty||"",toParty:existing?.toParty||"",amount:existing?.amount||"",auctionAmount:existing?.auctionAmount||"",cashDirection:existing?.cashDirection||"",transferRef:existing?.transferRef||"",outstandingAmount:existing?.outstandingAmount||"",assignee:existing?.assignee||"",status:existing?.status||(kind==="flow"?"待核对":spec.statuses[0]),notes:existing?.notes||""}));
   const comparison=kind==="valuation"?compareAuction(data.amount,data.auctionAmount):null;
   const [error,setError]=useState(""),[saving,setSaving]=useState(false);
   const binding=(k:Exclude<keyof FormData,"clientVisible"|"legalDetails">)=>({value:data[k],onChange:(e:{target:{value:string}})=>set(d=>({...d,[k]:e.target.value}))});
@@ -168,6 +177,7 @@ function EntryForm({kind,existing,projects,project,actor,onWrite,onClose}:{actor
     <FormField label="办理期限"><input {...binding("dueDate")} type="date"/></FormField>
     <FormField label={spec.source} wide><input {...binding("source")} maxLength={3000}/></FormField>
     {isLegalKind(kind)&&<LegalFormFields kind={kind} values={data.legalDetails||{}} onChange={legalDetails=>set(d=>({...d,legalDetails}))} project={project} actor={actor} request={request} managed={!!projects.find(p=>p.id===project)?.managedFiles}/>}
+    {kind==="opinion"&&data.legalDetails&&(data.legalDetails.caseDoc||data.legalDetails.caseEvent)&&<OpinionEvidence project={project} actor={actor} request={request} fields={data.legalDetails} change={legalDetails=>set(d=>({...d,legalDetails}))}/>}
     <FormField label={spec.notes} wide><textarea {...binding("notes")} rows={4} maxLength={24000}/></FormField>
     {publishable.includes(kind)&&<label className="pw-wide"><input type="checkbox" checked={data.clientVisible} onChange={ev=>set(d=>({...d,clientVisible:ev.target.checked}))}/> 委托人可见 <small className="pw-hint">有项目权限的委托人可查看这条记录。</small></label>}
     {error&&<p role="alert" className="pw-status pw-wide">{error}</p>}
@@ -263,157 +273,141 @@ function ConfirmPayment({entry,busy,confirm,adopt}:{entry:Entry;busy:boolean;con
       </form></>}
     </div>;
 }
-function CashSummary({rows,drafts,internal,bank,onReview}:{rows:Entry[];drafts:Entry[];internal:boolean;bank?:{projectId:string;actorId:string};onReview?:()=>void}){
-  const [showBank,setShowBank]=useState(false);
-  const flows=rows.filter(e=>e.type==="flow");
-  const awaiting=[...flows.filter(e=>!confirmedDirection(e.status)),...drafts.filter(e=>e.type==="flow")];
-  const preview=awaiting.filter(eligibleForPreview);
-  const excluded=awaiting.length-preview.length;
-  const metrics=[
-    {id:"confirmed-income",label:"已登记实收",rows:flows.filter(e=>e.status==="实收")},
-    {id:"confirmed-expense",label:"已登记实付",rows:flows.filter(e=>e.status==="实付")},
-    ...(internal&&preview.length?[{id:"pending-income",label:"待核收入",rows:preview.filter(e=>e.cashDirection==="income")},
-                  {id:"pending-expense",label:"待核支出",rows:preview.filter(e=>e.cashDirection==="expense")}]:[])
-  ];
-  return <section className="pw-panel pw-finance" aria-label="项目收付款">
-    <div className="pw-spread"><h2>收付款</h2>{bank?<div className="pw-queue-tabs jr-inline-tabs" role="group" aria-label="收付款统计口径"><button aria-pressed={!showBank} onClick={()=>setShowBank(false)}>业务登记</button><button aria-pressed={showBank} onClick={()=>setShowBank(true)}>已核银行凭证</button></div>:<small>人民币元</small>}</div>
-    {showBank&&bank?<BankCashSummary {...bank}/>:<>
-      <div className="pw-cash-grid">{metrics.map(m=>
-        <div key={m.id} data-metric={m.id}><span>{m.label}（元）</span><strong>{m.rows.length?total(m.rows):"—"}</strong><small>{m.rows.length?m.rows.length+" 笔":m.id.startsWith("pending-")?"暂无待核记录":"尚无登记"}</small></div>
-      )}</div>
-      {internal&&excluded>0&&<p className="jr-cash-note">{onReview?<button className="pw-link" onClick={onReview}>查看 {excluded} 条未计入待核金额的资金线索</button>:<>{excluded} 条资金线索未计入待核金额</>}</p>}
-    </>}
+type CashBucket="confirmed-income"|"confirmed-expense"|"pending-income"|"pending-expense"|"cash";
+const cashBuckets:Record<CashBucket,string>={
+  "confirmed-income":"已登记实收","confirmed-expense":"已登记实付","pending-income":"待核收入","pending-expense":"待核支出",cash:"收付条件待核对",
+};
+function cashBucket(row:Entry):CashBucket|null{
+  if(row.type!=="flow")return null;
+  if(!row.aiDraft&&row.status==="实收")return "confirmed-income";
+  if(!row.aiDraft&&row.status==="实付")return "confirmed-expense";
+  if(eligibleForPreview(row))return row.cashDirection==="income"?"pending-income":"pending-expense";
+  return "cash";
+}
+function CashSummary({rows,drafts,internal,selected,onPick}:{rows:Entry[];drafts:Entry[];internal:boolean;selected?:string;onPick?:(scope:CashBucket)=>void}){
+  const all=internal?[...rows,...drafts]:rows;
+  const amounts=(Object.keys(cashBuckets) as CashBucket[]).filter(k=>k!=="cash"&&(internal||k.startsWith("confirmed-")));
+  const excluded=internal?all.filter(row=>cashBucket(row)==="cash").length:0;
+  return <section className="pw-panel jr-money-panel" aria-label="项目收付款">
+    <div className="pw-spread"><h2>收付汇总</h2><small className="pw-hint">人民币元</small></div>
+    <div className="jr-money-grid">{amounts.map(k=>{
+      const group=all.filter(row=>cashBucket(row)===k);
+      const value=<><span>{cashBuckets[k]}</span><strong>{total(group)}</strong><small>{group.length} 笔</small></>;
+      return onPick?<button key={k} type="button" aria-pressed={selected===k} data-metric={k} onClick={()=>onPick(k)}>{value}</button>:<div key={k} data-metric={k}>{value}</div>;
+    })}</div>
+    {excluded>0&&<div className="jr-cash-note">{onPick?<button className="pw-link" aria-pressed={selected==="cash"} onClick={()=>onPick("cash")}>查看 {excluded} 条未计入金额的资金线索 <ChevronRight size={14}/></button>:<small>{excluded} 条资金线索未计入待核金额</small>}</div>}
   </section>;
 }
 
-function WorkQueue({projects,entries,drafts,internal,localDay,inspect}:{
-  projects:Project[]; entries:Entry[]; drafts:Entry[]; internal:boolean; localDay:string; inspect:(e:Entry)=>void;
-}){
-  const active=new Map(projects.filter(p=>!p.archived).map(p=>[p.id,p.name]));
-  const deadlines=entries.filter(e=>active.has(e.projectId)&&deadlineBucket(e,localDay))
-    .sort((a,b)=>a.dueDate.localeCompare(b.dueDate)||a.title.localeCompare(b.title,"zh-CN"));
-  const reviews=drafts.filter(e=>active.has(e.projectId)).sort((a,b)=>
-    (a.dueDate||"9999").localeCompare(b.dueDate||"9999")||b.updatedAt.localeCompare(a.updatedAt)||a.title.localeCompare(b.title,"zh-CN"));
-  const [tab,setTab]=useState<"deadline"|"review"|null>(null);
-  const [expanded,setExpanded]=useState(false);
-  const showReview=internal&&(tab?tab==="review":!deadlines.length&&reviews.length>0);
-  const items=showReview?reviews:deadlines;
-  const displayed=expanded?items:items.slice(0,5);
-  return <section className="pw-panel pw-worklist" aria-label="办理清单">
-    <h2>办理清单</h2>
-    <div className="pw-queue-tabs" role="group" aria-label="清单类别">
-      <button type="button" aria-pressed={!showReview} onClick={()=>{setTab("deadline");setExpanded(false);}}>期限提醒 <span>{deadlines.length}</span></button>
-      {internal&&<button type="button" aria-pressed={showReview} onClick={()=>{setTab("review");setExpanded(false);}}>资料待核 <span>{reviews.length}</span></button>}
-    </div>
-    {items.length?<ul className="pw-queue-list">{displayed.map(e=>{
-      const due=deadlineBucket(e,localDay);
-      const meta=[projects.length>1&&active.get(e.projectId),showReview?e.source||e.location:e.assignee||specs[e.type].label].filter(Boolean).join(" · ");
-      const firstSentence=e.title.match(/^[^。！？\n]+/u)?.[0]||e.title;
-      return <li key={e.id}><button type="button" className="pw-queue-item" aria-label={e.title} onClick={()=>inspect(e)}>
-        <span className={"pw-queue-marker"+(!showReview&&due?" pw-queue-"+due:"")}>
-          {e.dueDate?<time dateTime={e.dueDate} title={e.dueDate}>{e.dueDate.slice(5).replace("-","/")}</time>:<span>{specs[e.type].label}</span>}
-          {e.dueDate&&<small>{showReview?"期限待核":due==="week"?"7 日内到期":due&&deadlineLabels[due]}</small>}
-        </span>
-        <span className="pw-queue-copy"><strong>{firstSentence}</strong><small>{meta}</small></span><ChevronRight size={15} aria-hidden="true"/>
-      </button></li>;
-    })}</ul>:<p className="pw-queue-empty">{showReview?"在办项目中暂无待核材料记录。":"在办项目中暂无逾期或未来七天到期的跟进事项、监控事件。"}</p>}
-    {items.length>5&&<button type="button" className="pw-link pw-queue-more" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?"收起清单":`查看全部 ${items.length} 项`}</button>}
-  </section>;
-}
-
-function Portfolio({projects,selected,entries,drafts,internal,localDay,onProject,inspect}:{
-  projects:Project[]; selected?:Project; entries:Entry[]; drafts:Entry[]; internal:boolean; localDay:string;
-  onProject:(p:Project)=>void; inspect:(e:Entry)=>void;
-}){
-  return <div className="pw-stack">
-    <div className="pw-overview-top">
-      <WorkQueue key={selected?.id||"all"} projects={projects} entries={entries} drafts={drafts} internal={internal} localDay={localDay} inspect={inspect}/>
-      <CashSummary rows={entries} drafts={drafts} internal={internal}/>
-    </div>
-    {selected?<section className="pw-panel"><div className="pw-spread">
-      <h2>近期登记</h2><button type="button" className="pw-link" onClick={()=>onProject(selected)}>查看项目台账</button>
-    </div><EntriesTable oneProject items={[...entries].sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).slice(0,5)} projects={projects} inspect={inspect} localDay={localDay}/>
-    {entries.some(e=>e.type==="claim")&&<p className="pw-hint">本项目已登记原申报本金合计 {total(entries.filter(e=>e.type==="claim"))} 元。</p>}</section>
-    :<section className="pw-panel"><div className="pw-spread"><h2>项目台账</h2><small className="pw-hint">{projects.length} 个项目 · 金额单位为元</small></div>
-      {!projects.length?<Empty>当前账号暂无可汇总的正式项目。</Empty>:<div className="pw-table-wrap"><table className="pw-table">
-        <thead><tr><th>项目</th><th>状态</th><th className="pw-amount">正式实收</th><th className="pw-amount">正式实付</th><th className="pw-amount">原申报本金</th><th>正式记录数</th></tr></thead>
-        <tbody>{projects.map(p=>{
-          const rows=entries.filter(e=>e.projectId===p.id);
-          return <tr key={p.id}><td className="wrap"><button className="pw-link" onClick={()=>onProject(p)}>{p.name}</button><small>{p.id}</small></td>
-            <td>{p.archived?"已归档":"在办"}</td><td className="pw-amount">{total(rows.filter(e=>e.type==="flow"&&e.status==="实收"))}</td>
-            <td className="pw-amount">{total(rows.filter(e=>e.type==="flow"&&e.status==="实付"))}</td><td className="pw-amount">{total(rows.filter(e=>e.type==="claim"))}</td><td>{rows.length}</td></tr>;
-        })}</tbody>
-      </table></div>}
-    </section>}
-  </div>;
-}
-function DailyLedger({project,actor,role,rows,drafts,inspect,currentId,onChanged,children}:{
-  project:Project;actor:string;role:User["role"];rows:Entry[];drafts:Entry[];inspect:(entry:Entry)=>void;currentId?:string;onChanged:()=>Promise<boolean>;children?:ReactNode;
+type BookTab="records"|"cashbook"|"review"|"journal"|"about";
+function DailyLedger({project,actor,role,rows,drafts,localDay,inspect,currentId,onChanged,onCreate,children}:{
+  project:Project;actor:string;role:User["role"];rows:Entry[];drafts:Entry[];localDay:string;inspect:(entry:Entry)=>void;currentId?:string;onChanged:()=>Promise<boolean>;onCreate:(kind:Kind)=>void;children?:ReactNode;
 }){
   const internal=role!=="client";
-  const [tab,setTab]=useState<"records"|"review"|"journal"|"about">(()=>{
-    if(!internal||typeof window==="undefined")return "records";
-    const url=new URL(window.location.href);
-    if(url.hash==="#work-journal"||url.searchParams.has("timeTask"))return "journal";
-    return url.hash==="#ledger-review"||url.searchParams.has("review")?"review":"records";
+  const params=()=>new URLSearchParams(typeof window==="undefined"?"":window.location.search);
+  const initialScope=()=>{
+    const value=params().get("ledgerScope")||"formal";
+    if(internal&&["all","draft",...Object.keys(cashBuckets)].includes(value))return value;
+    return ["formal","deadlines","cash-all","confirmed-income","confirmed-expense"].includes(value)?value:"formal";
+  };
+  const [tab,setTab]=useState<BookTab>(()=>{
+    if(typeof window==="undefined")return "records";
+    const url=new URL(window.location.href),scope=initialScope();
+    if(internal&&(url.hash==="#work-journal"||url.searchParams.has("timeTask")))return "journal";
+    if(internal&&(url.hash==="#ledger-review"||url.searchParams.has("review")||scope==="draft"))return "review";
+    if(url.hash==="#project-profile")return "about";
+    return scope==="cash-all"||Object.hasOwn(cashBuckets,scope)?"cashbook":"records";
   });
-  const initialFilters=()=>typeof window!=="undefined"?new URLSearchParams(window.location.search):new URLSearchParams();
-  const [kind,setKind]=useState<Kind|"">(()=>{const k=initialFilters().get("ledgerKind")||"";return isKind(k)&&canReadType(role,k)?k:"";});
-  const [scope,setScope]=useState(()=>{const k=initialFilters().get("ledgerScope")||"all";return internal&&["all","formal","draft","cash"].includes(k)?k:"all";});
-  const [term,setTerm]=useState(()=>initialFilters().get("ledgerQ")||""),[limit,setLimit]=useState(8);
+  const [kind,setKind]=useState<Kind|"">(()=>{const k=params().get("ledgerKind")||"";return isKind(k)&&canReadType(role,k)?k:"";});
+  const [scope,setScope]=useState(initialScope);
+  const [term,setTerm]=useState(()=>params().get("ledgerQ")||""),[limit,setLimit]=useState(10);
+  const [bank,setBank]=useState(false);
   useEffect(()=>{
     const url=new URL(window.location.href);
-    for(const [name,value] of [["ledgerKind",kind],["ledgerScope",scope==="all"?"":scope],["ledgerQ",term]]){
+    for(const [name,value] of [["ledgerKind",kind],["ledgerScope",scope==="formal"?"":scope],["ledgerQ",term]]){
       if(value)url.searchParams.set(name,value);else url.searchParams.delete(name);
     }
     window.history.replaceState(window.history.state,"",url);
   },[kind,scope,term]);
-  function switchTab(next:typeof tab){
-    setTab(next);const url=new URL(window.location.href);
-    url.hash=next==="review"?"ledger-review":next==="journal"?"work-journal":"";
+  function switchTab(next:BookTab){
+    if(next===tab)return;
+    setTab(next);setKind("");setTerm("");setLimit(10);setBank(false);
+    setScope(next==="cashbook"?"cash-all":next==="review"?"draft":"formal");
+    const url=new URL(window.location.href);
+    url.hash=next==="review"?"ledger-review":next==="journal"?"work-journal":next==="about"?"project-profile":"";
     if(next!=="review"){url.searchParams.delete("review");url.searchParams.delete("reviewFact");}
     window.history.replaceState(window.history.state,"",url);
   }
-  const visibleDrafts=internal?drafts:[];
-  const all=[...rows,...visibleDrafts];
-  const pendingFlows=all.filter(e=>e.type==="flow"&&(e.aiDraft||!confirmedDirection(e.status))&&!eligibleForPreview(e));
-  const filtered=all.filter(row=>(!kind||row.type===kind)&&(scope==="all"||scope==="draft"&&row.aiDraft||scope==="formal"&&!row.aiDraft||scope==="cash"&&row.type==="flow"&&(row.aiDraft||!confirmedDirection(row.status))&&!eligibleForPreview(row))&&
-    (!term.trim()||[row.title,row.source,row.quote,row.location,row.amount,total([row]),row.transferRef,row.fromParty,row.toParty,row.assignee].some(v=>v?.toLocaleLowerCase().includes(term.trim().toLocaleLowerCase()))))
-    .sort((a,b)=>Number(!!a.aiDraft)-Number(!!b.aiDraft)||(b.updatedAt||b.date||"").localeCompare(a.updatedAt||a.date||"")||a.title.localeCompare(b.title,"zh-CN"));
-  const pages=[["records","业务记录"],...(internal?[["review","资料核对"],["journal","工时与办理记录"]]:[]),["about","项目概况"]] as const;
-  const openCash=()=>{setScope("cash");setKind("flow");setTerm("");setLimit(8);switchTab("records");document.getElementById("jr-module-ledger")?.scrollIntoView({block:"start"});};
+  const formal=rows.filter(e=>canReadType(role,e.type)&&(internal||e.clientVisible));
+  const pending=internal?drafts.filter(e=>canReadType(role,e.type)):[];
+  const all=[...formal,...pending];
+  const cashRows=formal.filter(e=>e.type==="flow"&&(internal||!!confirmedDirection(e.status)));
+  const cashDrafts=pending.filter(e=>e.type==="flow");
+  const q=term.trim().toLocaleLowerCase();
+  const matches=(row:Entry)=>!q||[row.title,row.status,row.source,row.quote,row.location,row.amount,total([row]),row.transferRef,row.fromParty,row.toParty,row.assignee,...recordSources(row).map(s=>s.source)].some(v=>v?.toLocaleLowerCase().includes(q));
+  const bookMode=tab==="cashbook";
+  const matchingCash=cashRows.filter(matches),matchingDrafts=cashDrafts.filter(matches);
+  const filtered=(bookMode?[...matchingCash,...matchingDrafts].filter(e=>scope==="cash-all"||cashBucket(e)===scope)
+    :(scope==="all"?all:formal).filter(e=>(!kind||e.type===kind)&&(scope!=="deadlines"||deadlineBucket(e,localDay))&&matches(e)))
+    .sort((a,b)=>scope==="deadlines"?a.dueDate.localeCompare(b.dueDate)||a.title.localeCompare(b.title,"zh-CN"):(b.date||b.updatedAt||"").localeCompare(a.date||a.updatedAt||"")||a.title.localeCompare(b.title,"zh-CN")||a.id.localeCompare(b.id));
+  const cards=[
+    {id:"records" as const,title:"业务登记",count:formal.length,unit:"条已登记",icon:BriefcaseBusiness},
+    {id:"cashbook" as const,title:"收付核账",count:cashRows.length+cashDrafts.length,unit:internal?"条记录及线索":"条已披露收付",icon:Wallet},
+    ...(internal?[{id:"review" as const,title:"资料核对",count:pending.length,unit:"条业务摘录待核",icon:FileCheck2}]:[]),
+  ];
+  const clear=()=>{setKind("");setTerm("");setScope(bookMode?"cash-all":"formal");setLimit(10);};
+  const selectedCash=Object.hasOwn(cashBuckets,scope)?cashBuckets[scope as CashBucket]:"全部收付";
+  const createType=bookMode?"flow":kind;
+  const showRegister=!!createType&&!(createType==="followup"&&project.managedFiles)&&canEdit(project)&&roleWrites[role].includes(createType);
   return <div className="pw-stack jr-ledger">
-    <div className="jr-page-tabs" role="group" aria-label="台账栏目">{pages.map(([key,label])=><button key={key} aria-pressed={tab===key} onClick={()=>switchTab(key as typeof tab)}>{label}{key==="review"&&visibleDrafts.length>0&&<span>{visibleDrafts.length}</span>}</button>)}</div>
-    {tab==="records"&&<>
-      <section id="jr-module-ledger" className="pw-panel jr-business"><div className="pw-spread"><div><h2>项目业务记录</h2><small className="pw-hint">已登记 {rows.length} 条{internal&&" · 资料待核 "+visibleDrafts.length+" 条"}</small></div>
-      <div className="pw-actions">{internal&&pendingFlows.length>0&&<button className="pw-link" onClick={openCash}>{pendingFlows.length} 条资金线索未计入待核金额</button>}{project.managedFiles&&<a className="pw-link" href={"/workbench/?"+new URLSearchParams({view:"project-files",project:project.id})}>查看项目原件</a>}</div></div>
-      <div className="pw-filters"><label>业务类型 <select value={kind} onChange={e=>{setKind(e.target.value as Kind|"");if(scope==="cash")setScope("all");setLimit(8);}}><option value="">全部类型</option>{(Object.keys(specs) as Kind[]).filter(k=>canReadType(role,k)).map(k=><option key={k} value={k}>{specs[k].label}</option>)}</select></label>
-      {internal&&<label>登记状态 <select value={scope} onChange={e=>{setScope(e.target.value);setLimit(8);}}><option value="all">全部状态</option><option value="formal">已登记</option><option value="draft">资料待核</option>{scope==="cash"&&<option value="cash">收付条件待核对</option>}</select></label>}
-      <input aria-label="查找台账记录" type="search" value={term} placeholder="查事项、流水号或原件" onChange={e=>{setTerm(e.target.value);setLimit(8);}}/></div>
-      {filtered.length?<div className="pw-table-wrap"><table className="pw-table jr-record-table"><thead><tr><th>事项 / 原件</th><th>业务类型</th><th>登记状态</th><th className="pw-amount">材料金额（元）</th><th>期限</th></tr></thead>
-      <tbody>{filtered.slice(0,limit).map(e=>{
-        const original=recordSources(e)[0];
-        const file=original?.source?.split("/").pop()||e.source?.split("/").pop();
-        return <tr key={e.id} data-current={currentId===e.id||undefined}><td className="wrap"><button className="jr-record-link" onClick={()=>inspect(e)}>{e.title}</button>{file&&<small>{[file,original?.location&&!file.includes(original.location)?original.location:""].filter(Boolean).join(" · ")}</small>}</td>
-          <td>{specs[e.type].label}</td><td><span className={e.aiDraft?"jr-draft":"pw-tag quiet"}>{e.aiDraft?"待核对":"已登记"}</span></td><td className="pw-amount" data-empty={!e.amount||undefined}>{total([e])}</td><td data-empty={!e.dueDate||undefined}>{e.dueDate||"—"}</td></tr>;
-      })}</tbody></table></div>:<Empty>{all.length?"当前筛选下没有业务记录。":internal?"尚无已登记或待核的业务记录。":"暂无已披露的业务记录。"}</Empty>}
-      {filtered.length>limit&&<button className="pw-link jr-more" onClick={()=>setLimit(n=>n+12)}>再显示 {Math.min(12,filtered.length-limit)} 条 · 当前 {limit} / {filtered.length}</button>}
-      </section>
-      <CashSummary rows={rows} drafts={visibleDrafts} internal={internal} bank={internal&&project.managedFiles?{projectId:project.id,actorId:actor}:undefined} onReview={openCash}/>
-      {children}</>}
-    {tab==="review"&&internal&&<LedgerReview project={project.id} actor={actor} managed={!!project.managedFiles} draftCount={visibleDrafts.length} request={request}><DraftReviewList drafts={visibleDrafts} inspect={inspect}/></LedgerReview>}
+    <div className="jr-book-bar"><div>
+      {internal&&<button className="pw-link" aria-pressed={tab==="journal"} onClick={()=>switchTab("journal")}><NotebookPen size={15}/>工时与办理记录</button>}
+      <button className="pw-link" aria-pressed={tab==="about"} onClick={()=>switchTab("about")}>项目概况</button>
+      {project.managedFiles&&<a className="pw-link" href={"/workbench/?"+new URLSearchParams({view:"project-files",project:project.id})}>项目原件 <ChevronRight size={14}/></a>}
+    </div></div>
+    <nav className="jr-book-cards" aria-label="台账栏目">{cards.map(({id,title,count,unit,icon:Icon})=><button type="button" key={id} aria-pressed={tab===id} onClick={()=>switchTab(id)}><span><Icon size={17} aria-hidden="true"/>{title}<ChevronRight size={15} aria-hidden="true"/></span><span><strong>{count}</strong><small>{unit}</small></span></button>)}</nav>
+    {bookMode&&internal&&project.managedFiles&&<div className="jr-tabs" role="group" aria-label="收付口径"><button aria-pressed={!bank} onClick={()=>setBank(false)}>业务收付记录</button><button aria-pressed={bank} onClick={()=>setBank(true)}>已核银行凭证</button></div>}
+    {bookMode&&bank?<section className="pw-panel"><h2>已核银行凭证</h2><BankCashSummary projectId={project.id} actorId={actor}/></section>:<>
+    {bookMode&&<CashSummary rows={matchingCash} drafts={matchingDrafts} internal={internal} selected={scope} onPick={s=>{setScope(s);setLimit(10);}}/>}
+    {(tab==="records"||bookMode)&&<section id="jr-module-ledger" className="pw-panel jr-book-detail">
+      <div className="pw-spread"><h2>{bookMode?"收付明细":"项目业务记录"}</h2>{showRegister&&<button className="pw-button" onClick={()=>onCreate(createType as Kind)}>登记{bookMode?"收付":specs[createType as Kind].unit}</button>}</div>
+      <div className="pw-filters jr-book-filter">
+        {bookMode?<label>款项范围 <select value={scope} onChange={e=>{setScope(e.target.value);setLimit(10);}}><option value="cash-all">全部收付</option>{Object.entries(cashBuckets).filter(([k])=>internal||k.startsWith("confirmed-")).map(([k,label])=><option key={k} value={k}>{label}</option>)}</select></label>:<>
+          <label>业务类型 <select value={kind} onChange={e=>{setKind(e.target.value as Kind|"");setLimit(10);}}><option value="">全部类型</option>{(Object.keys(specs) as Kind[]).filter(k=>canReadType(role,k)).map(k=><option key={k} value={k}>{specs[k].label}</option>)}</select></label>
+          <label>记录范围 <select value={scope} onChange={e=>{setScope(e.target.value);setLimit(10);}}><option value="formal">已登记事项</option><option value="deadlines">逾期及七日内到期的跟进或事件</option>{internal&&<option value="all">含待核业务摘录</option>}</select></label>
+        </>}
+        <input aria-label="查找台账记录" type="search" value={term} placeholder={bookMode?"查流水号、收付方或凭证":"查事项、经办人或原件"} onChange={e=>{setTerm(e.target.value);setLimit(10);}}/>
+      </div>
+      <div className="jr-book-results" role="status"><span>{bookMode?selectedCash:scope==="deadlines"?"办理期限":scope==="all"?"登记与待核事项":"已登记事项"} · {filtered.length} 条</span>{(kind||q||scope!==(bookMode?"cash-all":"formal"))&&<button className="pw-link" onClick={clear}>清除筛选</button>}</div>
+      {filtered.length?<div className="pw-table-wrap"><table className={"pw-table jr-record-table"+(bookMode?" jr-cash-table":"")}><thead><tr><th>{bookMode?"交易 / 凭证":"事项 / 原件"}</th><th>{bookMode?"收付双方":"业务类型 / 经办人"}</th><th>{bookMode?"核账状态":"办理状态"}</th><th className="pw-amount">{bookMode?"交易金额（元）":"材料金额（元）"}</th><th>{bookMode?"交易日期":"办理期限"}</th></tr></thead>
+        <tbody>{filtered.slice(0,limit).map(e=>{
+          const original=recordSources(e)[0],file=(original?.source||e.source||"").split("/").pop();
+          const source=[file,original?.location&&!file?.includes(original.location)?original.location:""].filter(Boolean).join(" · ");
+          return <tr key={e.id} data-current={currentId===e.id||undefined}>
+            <td className="wrap"><button className="jr-record-link" onClick={()=>inspect(e)}>{e.title}</button>{source&&<small>{source}</small>}{bookMode&&e.transferRef&&<small>流水号 {e.transferRef}</small>}{bookMode&&e.cashReviewReason&&<small>{e.cashReviewReason}</small>}</td>
+            <td>{bookMode?<><small>付　{e.fromParty||"待核"}</small><small>收　{e.toParty||"待核"}</small></>:<>{specs[e.type].label}{e.assignee&&<small>{e.assignee}</small>}</>}</td>
+            <td><span className={e.aiDraft?"jr-draft":"pw-tag quiet"}>{bookMode?cashBuckets[cashBucket(e)!]:e.aiDraft?"资料待核":e.status||"已登记"}</span></td>
+            <td className="pw-amount" data-empty={cash(e.amount)===null||undefined}>{total([e])}</td>
+            <td data-empty={!(bookMode?e.date:e.dueDate)||undefined}>{(bookMode?e.date:e.dueDate)||"—"}{!bookMode&&deadlineBucket(e,localDay)&&<small>{deadlineLabels[deadlineBucket(e,localDay)!]}</small>}</td>
+          </tr>;
+        })}</tbody></table></div>:<div className="jr-book-empty">{q||kind||!["cash-all","formal"].includes(scope)?"当前筛选下没有记录。":bookMode?"尚无可查看的收付记录。":!internal?"暂无已披露的业务记录。":"尚无已登记业务记录。"}{tab==="records"&&scope==="formal"&&!kind&&!q&&pending.length>0&&<button className="pw-link" onClick={()=>switchTab("review")}>核对 {pending.length} 条业务摘录 <ChevronRight size={14}/></button>}</div>}
+      {filtered.length>limit&&<button className="pw-link jr-more" onClick={()=>setLimit(n=>n+20)}>再显示 {Math.min(20,filtered.length-limit)} 条 · 当前 {limit} / {filtered.length}</button>}
+    </section>}</>}
+    {tab==="records"&&children}
+    {tab==="review"&&internal&&<LedgerReview project={project.id} actor={actor} managed={!!project.managedFiles} draftCount={pending.length} request={request}><DraftReviewList drafts={pending} inspect={inspect} kind={kind} setKind={setKind} term={term} setTerm={setTerm}/></LedgerReview>}
     {tab==="journal"&&internal&&<ProjectJournal project={project} actorId={actor} editable={canEdit(project)} request={request}/>}
     {tab==="about"&&<section className="pw-panel"><h2>项目概况</h2><p>{project.description||project.name}</p><small className="pw-hint">项目编号　{project.id}</small>{role==="manager"&&project.access==="manager"&&<ProjectControl key={project.version} project={project} onChanged={onChanged}/>}</section>}
   </div>;
 }
-function DraftReviewList({drafts,inspect}:{drafts:Entry[];inspect:(entry:Entry)=>void}){
-  const [kind,setKind]=useState<Kind|"">(""),[limit,setLimit]=useState(10);
-  const rows=drafts.filter(e=>!kind||e.type===kind).sort((a,b)=>
+function DraftReviewList({drafts,inspect,kind,setKind,term,setTerm}:{drafts:Entry[];inspect:(entry:Entry)=>void;kind:Kind|"";setKind:(kind:Kind|"")=>void;term:string;setTerm:(value:string)=>void}){
+  const [limit,setLimit]=useState(10);
+  const needle=term.trim().toLocaleLowerCase();
+  const rows=drafts.filter(e=>(!kind||e.type===kind)&&(!needle||[e.title,e.source,e.quote,e.transferRef,e.assignee].some(v=>v?.toLocaleLowerCase().includes(needle)))).sort((a,b)=>
     (a.dueDate||"9999").localeCompare(b.dueDate||"9999")||a.title.localeCompare(b.title,"zh-CN"));
   if(!drafts.length)return <p className="pw-empty">暂无待核业务记录。</p>;
   return <><div className="lr-tools"><label>业务类别 <select value={kind} onChange={e=>{setKind(e.target.value as Kind|"");setLimit(10);}}>
     <option value="">全部类别</option>{Object.entries(specs).filter(([k])=>k===kind||drafts.some(e=>e.type===k)).map(([k,s])=>
-      <option key={k} value={k}>{s.label}</option>)}</select></label><span>共 {rows.length} 条</span></div>
+      <option key={k} value={k}>{s.label}</option>)}</select></label><input type="search" aria-label="查找待核摘录" placeholder="查摘录或原件" value={term} onChange={e=>{setTerm(e.target.value);setLimit(10);}}/><span>共 {rows.length} 条</span></div>
     <ul className="lr-list">{rows.slice(0,limit).map(e=>{
       const src=recordSources(e)[0];
       return <li key={e.id}><button className="lr-row" type="button" onClick={()=>inspect(e)}>
@@ -421,7 +415,7 @@ function DraftReviewList({drafts,inspect}:{drafts:Entry[];inspect:(entry:Entry)=
           {src&&<small>{[src.source,src.location].filter(Boolean).join(" · ")}</small>}</span>
         <span className="lr-value">{e.amount&&total([e])+" 元"}</span><span className="lr-action">核对原文</span>
       </button></li>;
-    })}</ul>{!rows.length&&<p className="pw-empty">该类别已核完。</p>}
+    })}</ul>{!rows.length&&<p className="pw-empty">当前筛选下没有待核摘录。</p>}
     {rows.length>limit&&<button className="pw-link" onClick={()=>setLimit(n=>n+10)}>再显示 10 条</button>}</>;
 }
 
@@ -591,7 +585,8 @@ export default function ProductWorkbench(){
   const [projectsReady,setProjectsReady]=useState(false),[ledgerProject,setLedgerProject]=useState<string|null>(null);
   const [loc,setLoc]=useState({view:"overview" as View,project:"",demo:false});
   const [query,setQuery]=useState(""),[status,setStatus]=useState(""),[message,setMessage]=useState(""),[error,setError]=useState("");
-  const [mobile,setMobile]=useState(false),[inspect,setInspect]=useState<Entry|null>(null),[form,setForm]=useState<{type:Kind;entry?:Entry}|null>(null);
+  const [manualRefresh,setManualRefresh]=useState(0);
+  const [mobile,setMobile]=useState(false),[inspect,setInspect]=useState<Entry|null>(null),[form,setForm]=useState<{type:Kind;entry?:Entry;preset?:LegalDetails}|null>(null);
   const [createProject,setCreateProject]=useState(false),[pName,setPName]=useState(""),[pDescription,setPDescription]=useState(""),[dialogError,setDialogError]=useState(""),[working,setWorking]=useState(false);
   const generation=useRef(0);
   const activeLoad=useRef<AbortController|null>(null);
@@ -629,7 +624,7 @@ export default function ProductWorkbench(){
       const current=resolveProject(p.projects,destination.project);
       projectsVerified=true;
       setProjects(p.projects);setProjectsReady(true);
-      if(!current||destination.view==="project-files"){
+      if(!current||destination.view==="project-files"&&!current.caseWorkbench){
         setLedgerProject(current?null:"");setEntries([]);return true;
       }
       const e=await read<{entries:Entry[]}>("entries?"+new URLSearchParams({projectId:current.id}),"读取项目台账",90000);
@@ -700,6 +695,12 @@ export default function ProductWorkbench(){
     window.history.replaceState(window.history.state,"",url);
     setLoc(route());
   },[projectsReady,loc.project,projectId]);
+  useEffect(()=>{
+    if(!selected?.caseWorkbench||view!=="event")return;
+    const url=new URL(window.location.href);
+    url.searchParams.set("view","followup");url.searchParams.set("tab","events");
+    window.history.replaceState(window.history.state,"",url);setLoc(route());
+  },[selected?.caseWorkbench,view]);
   const scope=selected?[selected]:[];
   const scopeIds=new Set(scope.map(p=>p.id));
   const byProject=entries.filter(e=>scopeIds.has(e.projectId));
@@ -731,7 +732,6 @@ export default function ProductWorkbench(){
   const currentComparison=currentEntry?.type==="valuation"?compareAuction(currentEntry.amount,currentEntry.auctionAmount):null;
   const currentDeadline=currentEntry?deadlineBucket(currentEntry,localDay):null;
   const updateProjects=scope.map(p=>({...p,access:user?.role==="client"?"viewer" as const:p.access}));
-  const openProject=(p:Project)=>navigate("projects",p.id);
   async function save(fields:FormData){
     const existing=form?.entry;
     const result=await request<{entry:Entry}>("entries",{...fields,...(existing?{id:existing.id,version:existing.version}:{})});
@@ -767,11 +767,11 @@ export default function ProductWorkbench(){
     if(await load())inspectEntry(result.entry);
   }
   const writableOpinion=(entry:Entry)=>!!user&&roleWrites[user.role].includes("review")&&editable.some(p=>p.id===entry.projectId);
-  async function submitOpinion(entry:Entry){
+  async function submitOpinion(entry:Entry,assignment?:LegalDetails){
     if(working||!writableOpinion(entry))return;
     setWorking(true);setDialogError("");
     try{
-      const res=await request<{entry:Entry}>("entries",{projectId:entry.projectId,type:"review",title:entry.title,date:today(),status:"待审查",source:entry.source,legalDetails:{opinionId:entry.id,submittedVersion:String(entry.version)}});
+      const res=await request<{entry:Entry}>("entries",{projectId:entry.projectId,type:"review",title:entry.title,date:today(),status:"待审查",source:entry.source,assignee:assignment?.assignee||"",dueDate:assignment?.dueDate||"",legalDetails:{opinionId:entry.id,submittedVersion:String(entry.version),reviewerId:assignment?.reviewerId||"",reviewNote:assignment?.reviewNote||""}});
       if(!res.entry?.id)throw Error("服务未返回送审记录。");
       setInspect(null);
       if(await load()){navigate("review",entry.projectId);inspectEntry(res.entry);setMessage("该版本已送审。");}
@@ -786,7 +786,7 @@ export default function ProductWorkbench(){
     const pending=user?.status==="pending",disabled=user?.status==="disabled";
     return <main className="pw pw-gate"><section className="pw-panel"><Brand/><h1>{initial?"正在连接":pending?"账号待开通":disabled?"账号已停用":error?"连接未完成":"登录工作台"}</h1><p>{error||(pending?"请联系项目管理员审核账号并分配项目。":disabled?"请联系项目管理员核对账号状态。":initial?"正在核对云盘身份。":"使用项目云盘账号登录，查看你参与的项目。")}</p><div className="pw-actions">{!initial&&!user&&<Button primary onClick={login}>使用云盘账号登录 <ArrowRight size={16}/></Button>}{!initial&&(user||error)&&<Button onClick={()=>void load()}>刷新状态</Button>}{user&&<Button disabled={working} onClick={()=>void logout()}>退出账号</Button>}</div></section></main>;
   }
-  const title=names.get(view)||"业务工作台";
+  const title=view==="investigation"&&selected?.caseWorkbench?"产品投向追踪":names.get(view)||"业务工作台";
   const activeProjects=projects.filter(p=>!p.training&&!p.archived);
   const archivedProjects=projects.filter(p=>!p.training&&p.archived);
   const trainingProjects=projects.filter(p=>p.training);
@@ -796,17 +796,17 @@ export default function ProductWorkbench(){
   const cloud=(v:"project-files"|"evidence"|"followup"|"projects")=><CloudEvidence key={[user.id,user.role,selected?.id,selected?.access,v].join("/")} actor={user.id} projects={updateProjects} view={v} projectId={selected?.id} clientMode={user.role==="client"} onSessionChange={signOutLocal}/>;
   const newProjectButton=user.role==="manager"&&<Button onClick={()=>{setPName("");setPDescription("");setDialogError("");setCreateProject(true);}}>新建项目</Button>;
   let content:ReactNode=null;
-  if(!projectsReady||(!dataAvailable&&view!=="overview"))content=<Empty>{loading?(projectsReady?"正在读取项目台账…":"正在读取项目…"):"资料未载入，请点击「刷新数据」重试。"}</Empty>;
+  let assetActions:ReactNode=null;
+  if(!projectsReady||(!dataAvailable&&view!=="overview"&&!(view==="followup"&&selected?.managedFiles)))content=<Empty>{loading?(projectsReady?"正在读取项目台账…":"正在读取项目…"):"资料未载入，请点击「刷新数据」重试。"}</Empty>;
   else if(!canReadType(user.role,view))content=<Empty>当前角色没有此业务模块的访问权限。</Empty>;
   else if(loc.project&&!selected)content=<Empty>此项目不存在或当前账号已无访问权限。 <button className="pw-link" onClick={()=>navigate("projects")}>返回项目台账</button></Empty>;
   else if(!selected&&view!=="flow"&&view!=="asset"&&view!=="valuation")content=<div className="pw-panel"><Empty>{trainingProjects.length?"尚未分配正式项目。可从导航中的「演练项目」进入演练。":"当前账号尚未加入项目。"}</Empty></div>;
   else if(view==="delivery"&&selected)content=<ReportDesk key={user.id+selected.id} projectId={selected.id} actorId={user.id} client={user.role==="client"} editable={canEdit(selected)} manager={!selected.archived&&selected.access==="manager"} request={request}/>;
   else if(view==="investigation"&&selected)content=<InvestigationDesk key={user.id+selected.id} projectId={selected.id} actorId={user.id} request={request}/>;
   else if(view==="overview")content=<div className="pw-stack">
-    <MyProjectTasks key={[user.id,user.role,projectId,...scope.filter(p=>p.managedFiles&&!p.archived).map(p=>p.id)].join("/")} projects={scope} role={user.role} actorId={user.id} onSessionChange={signOutLocal}/>
-    <OperationsOverview key={[user.id,user.role,projectId].join("/")} projects={scope} projectId={projectId} actorId={user.id} client={user.role==="client"} today={localDay} entries={dataAvailable?byProject:null} request={request} inspect={inspectEntry}/>
-    <details className="pw-panel case-archive"><summary>收付与业务登记</summary>{dataAvailable?<Portfolio projects={scope} selected={selected} entries={byProject} drafts={scopedDrafts} internal={user.role!=="client"} localDay={localDay} onProject={openProject} inspect={inspectEntry}/>:<p className="pw-hint">台账载入后显示收付与业务登记。</p>}</details>
+    <WorkboardHome key={[user.id,user.role,projectId,...scope.map(p=>p.id+p.access)].join("/")} projects={scope} projectId={projectId} actorId={user.id} role={user.role} entries={dataAvailable?byProject:null} retryEntries={()=>void load()} request={request} inspect={inspectEntry}/>
   </div>;
+  else if(view==="search"&&selected?.caseWorkbench)content=<CaseSearch modules={groups.flatMap(g=>g.items.filter(i=>i.id!=="event"&&(canReadType(user.role,i.id)||user.role==="client"&&isCaseDeskView(i.id))).map(i=>({...i,label:g.label})))} key={[user.id,projectId,manualRefresh].join("/")} project={projectId} actor={user.id} request={request} entries={byProject.filter(e=>canReadType(user.role,e.type))}/>;
   else if(view==="search"&&selected)content=<BusinessSearch key={user.id+"/"+projectId} project={selected} entries={[...byProject,...scopedDrafts]} open={hit=>{navigate(hit.view,hit.projectId);if(hit.entry)inspectEntry(hit.entry);}}/>;
   else if(view==="evidence"){
     content=<div className="pw-stack">{cloud(view)}
@@ -815,27 +815,27 @@ export default function ProductWorkbench(){
     </div>;
   }else if(view==="project-files"){
     if(selected?.managedFiles){
-      content=<ManagedFiles key={[user.id,user.role,selected.id,selected.access,selected.archived].join("/")} actorId={user.id} projectId={selected.id} internal={user.role!=="client"} onExpired={signOutLocal} onViewEvidence={user.role!=="client"?()=>navigate("evidence",selected.id):undefined}/>;
+      content=<ManagedFiles key={[user.id,user.role,selected.id,selected.access,selected.archived,manualRefresh].join("/")} actorId={user.id} projectId={selected.id} caseMode={!!selected.caseWorkbench} internal={user.role!=="client"} onExpired={signOutLocal} onViewEvidence={user.role!=="client"?()=>navigate("evidence",selected.id):undefined}/>;
     }else content=cloud("project-files");
   }
   else if(view==="projects"&&selected){
-    content=<DailyLedger key={[user.id,user.role,selected.id,selected.access].join("/")} project={selected} actor={user.id} role={user.role} rows={byProject} drafts={scopedDrafts} inspect={inspectEntry} currentId={currentEntry?.id} onChanged={load}>{!selected.managedFiles&&cloud("projects")}</DailyLedger>;
+    content=<DailyLedger key={[user.id,user.role,selected.id,selected.access].join("/")} project={selected} actor={user.id} role={user.role} localDay={localDay} onCreate={type=>setForm({type})} rows={byProject} drafts={scopedDrafts} inspect={inspectEntry} currentId={currentEntry?.id} onChanged={load}>{!selected.managedFiles&&cloud("projects")}</DailyLedger>;
   }else if(isLegalKind(view)){
     content=<LegalDesk key={user.id+projectId+view} kind={view} rows={moduleRows} drafts={moduleDrafts} internal={user.role!=="client"} today={localDay} inspect={inspectEntry} onCreate={writable.length?()=>setForm({type:view}):undefined} onExport={rows=>exportLedger(view,rows,projects)}/>;
   }else if(isKind(view)){
-    const spec=specs[view];
+    const spec=specs[view],managedFollowup=view==="followup"&&!!selected?.managedFiles;
     content=<div className="pw-stack"><section className="pw-panel">
       <div className="pw-spread"><h2>{spec.unit}台账</h2><div className="pw-actions">
         <Button disabled={!filtered.length} onClick={()=>exportLedger(view,filtered,projects)}>导出正式记录</Button>
-        {writable.length>0&&<Button primary onClick={()=>setForm({type:view})}>新增{spec.unit}</Button>}
+        {writable.length>0&&<Button primary onClick={()=>setForm({type:view})}>{managedFollowup?"新增正式记录":"新增"+spec.unit}</Button>}
       </div></div>
       <div className="pw-filters">
         <label>状态 <select value={status} onChange={e=>setStatus(e.target.value)}><option value="">全部状态</option>
-          {Array.from(new Set([...moduleRows.map(e=>e.status),...(moduleDrafts.length?["AI待核"]:[])].filter(Boolean))).map(s=>
+          {Array.from(new Set([...moduleRows.map(e=>e.status),...(!managedFollowup&&moduleDrafts.length?["AI待核"]:[])].filter(Boolean))).map(s=>
             <option key={s} value={s}>{s==="AI待核"?"资料待核":s}</option>)}</select></label>
         {hasDeadlineFilter&&<label>办理期限 <select value={deadline} onChange={e=>setDeadline(e.target.value as Deadline|"")}>
           <option value="">全部期限</option>{(Object.keys(deadlineLabels) as Deadline[]).map(k=>
-            <option key={k} value={k}>{deadlineLabels[k]}（正式 {matched.filter(r=>deadlineBucket(r,localDay)===k).length}{matchedDrafts.length?" / 待核 "+matchedDrafts.filter(r=>deadlineBucket(r,localDay)===k).length:""}）</option>)}
+            <option key={k} value={k}>{deadlineLabels[k]}（正式 {matched.filter(r=>deadlineBucket(r,localDay)===k).length}{!managedFollowup&&matchedDrafts.length?" / 待核 "+matchedDrafts.filter(r=>deadlineBucket(r,localDay)===k).length:""}）</option>)}
         </select></label>}
         <input aria-label="检索当前台账" type="search" placeholder="查事项、经办人或来源" value={query} onChange={e=>setQuery(e.target.value)}/>
       </div>
@@ -843,7 +843,7 @@ export default function ProductWorkbench(){
         <EntriesTable kind={view} oneProject={!!selected} items={filtered} projects={projects} inspect={inspectEntry} localDay={localDay}/>
       </>}
     </section>
-      {(filteredDrafts.length>0||status==="AI待核")&&<section className="pw-panel">
+      {!managedFollowup&&(filteredDrafts.length>0||status==="AI待核")&&<section className="pw-panel">
         <div className="pw-spread"><h2>资料待核</h2><small className="pw-hint">{filteredDrafts.length} 条</small></div>
         {filteredDrafts.length?<><p className="pw-hint">从项目资料自动提取。核对原文并采纳后记入正式台账。</p>
           <ul className="pw-list pw-draft-list">{filteredDrafts.map(d=><li key={d.id}>
@@ -856,18 +856,21 @@ export default function ProductWorkbench(){
         </>:<Empty>当前筛选条件下没有待核记录。</Empty>}
       </section>}
       {view==="flow"&&<><CashSummary rows={byProject} drafts={scopedDrafts} internal={user.role!=="client"}/></>}
-      {view==="followup"&&cloud("followup")}</div>;
-    if(view==="flow"||view==="asset"||view==="valuation"){
+      {view==="followup"&&!selected?.managedFiles&&cloud("followup")}</div>;
+    if((view==="flow"||view==="asset"||view==="valuation")&&(demo||!selected?.managedFiles||(view==="flow"&&user.role==="client"&&moduleRows.length>0))){
       content=<AssetWorkspace key={[projectId,view,demo].join("/")} view={view} demo={demo} projectId={projectId} entries={byProject} onInspect={inspectEntry}>{content}</AssetWorkspace>;
 
     }
     if(view==="followup"&&selected?.managedFiles){
       content=<div className="pw-stack">
         <FollowupBoard key={[selected.id,user.id,user.role,selected.access,selected.archived].join("/")} projectId={selected.id}
-          actorId={user.id} client={user.role==="client"} lawyer={user.role==="lawyer"} lead={user.role==="manager"||user.role==="admin"} onExpired={signOutLocal}/>
-        <PreviousFollowup key={projectId} formal={moduleRows.length} pending={user.role==="client"?0:moduleDrafts.length}>{content}</PreviousFollowup>
+          actorId={user.id} client={user.role==="client"} lawyer={user.role==="lawyer"} lead={user.role==="manager"||user.role==="admin"} draftCount={user.role==="client"?0:moduleDrafts.length} onExpired={signOutLocal}/>
+        {(!selected.caseWorkbench||new URLSearchParams(window.location.search).get("legacy")==="1")&&(dataAvailable?<PreviousFollowup key={projectId} formal={moduleRows.length}>{content}</PreviousFollowup>:<p className="pw-status" role="status">跟进登记暂未载入。<button className="pw-link" onClick={()=>void load()}>重试</button></p>)}
       </div>;
     }
+  }
+  if(selected?.managedFiles&&dataAvailable&&!demo&&user.role==="client"&&["asset","valuation","flow"].includes(view)&&!moduleRows.length){
+    content=<Empty>暂无已披露的{title}记录。</Empty>;
   }
   if(selected?.managedFiles&&dataAvailable&&!demo&&isAssetSection(view)&&canReadType(user.role,view)&&user.role!=="client"){
     const query=typeof window==="undefined"?new URLSearchParams():new URLSearchParams(window.location.search);
@@ -879,26 +882,56 @@ export default function ProductWorkbench(){
         {writable.length>0&&<Button primary onClick={()=>setForm({type:"flow"})}>登记收付</Button>}</div></div>
         <EntriesTable kind="flow" oneProject items={transactions} projects={projects} inspect={inspectEntry} localDay={localDay}/></section>;
       const pending=<section className="pw-panel"><h2>项目收付待核线索</h2><EntriesTable kind="flow" oneProject items={candidates} projects={projects} inspect={inspectEntry} localDay={localDay}/></section>;
-      content=<FundingBooks product={agent} entries={ledger} entryReview={pending} registered={transactions.length} pending={candidates.length}
-        entryGraph={<AssetWorkspace view="flow" demo={false} projectId={projectId} entries={byProject} onInspect={inspectEntry}/>}
+      content=<FundingBooks key={selected.id+"/"+user.id} projectId={projectId} actorId={user.id} request={request} product={agent} entries={<><FlowView book="entries" ledger projectId={projectId} actorId={user.id} onEntry={id=>{const item=transactions.find(t=>t.id===id);if(item)inspectEntry(item);}}/><details className="pw-panel"><summary>收付登记与导出</summary>{ledger}</details></>} entryReview={pending} pending={candidates.length}
+        entryGraph={<FlowView book="entries" projectId={projectId} actorId={user.id} onEntry={id=>{const item=transactions.find(t=>t.id===id);if(item)inspectEntry(item);}} onReview={()=>{const url=new URL(location.href);url.searchParams.set("flowTab","review");history.replaceState(history.state,"",url);window.dispatchEvent(new PopStateEvent("popstate"));}}/>}
         bank={<ReconciliationDesk key={user.id+projectId} projectId={projectId} actorId={user.id} editable={canEdit(selected)}/>}/>;
+    }else if(view==="investigation"){
+      const historic=Boolean(query.get("register")==="1"||query.get("edge")||query.get("viewId")||query.get("file"));
+      content=<div className="pw-stack">{agent}<LegacyAssetDesk key={view} label="人工调查与已保存的路径" initialOpen={historic}>{content}</LegacyAssetDesk></div>;
     }else{
-      const historic=view==="investigation"&&Boolean(query.get("edge")||query.get("viewId")||query.get("file"));
-      const label={investigation:"人工调查与已保存的路径",asset:"正式处置登记",valuation:"正式估值登记"}[view];
-      content=<div className="pw-stack">{agent}<LegacyAssetDesk key={view} label={label} initialOpen={historic}>{content}</LegacyAssetDesk></div>;
+      const registerOpen=query.get("assetPanel")==="register";
+      const destination=new URLSearchParams(query);
+      destination.set("view",view);destination.set("project",projectId);
+      if(registerOpen)destination.delete("assetPanel");else destination.set("assetPanel","register");
+      const hasRecords=moduleRows.length>0||moduleDrafts.length>0;
+      assetActions=<div className="pw-actions">
+        {(registerOpen||hasRecords)&&<a className="pw-link" href={"/workbench/?"+destination}>{registerOpen?(view==="asset"?"返回处置进度":"返回估值对照"):"登记台账"}</a>}
+        {!registerOpen&&writable.length>0&&<Button primary onClick={()=>setForm({type:view})}>{view==="asset"?"登记处置":"登记估值"}</Button>}
+      </div>;
+      if(!registerOpen)content=agent;
     }
   }
-  return <div className="pw pw-layout" data-workspace={view}>
+  const viewArgs=new URLSearchParams(window.location.search);
+  const useCase=!!(projectsReady&&selected?.caseWorkbench&&!demo&&viewArgs.get("legacy")!=="1");
+  const legacyDesk=isCaseDeskView(view)&&((workingTab(viewArgs,window.location.hash)&&!(view==="opinion"&&viewArgs.has("review")&&!viewArgs.has("entry")))||viewArgs.get("caseBook")==="history");
+  const caseLayout=useCase&&!legacyDesk&& !["delivery","evidence","event"].includes(view);
+  if(useCase&&selected){
+    if(view==="overview"||view==="followup"||view==="search"){
+      content=<ClaimProgress key={[user.id,selected.id,view,manualRefresh].join("/")} projectId={selected.id} actorId={user.id} request={request} home={view!=="followup"}>{content}</ClaimProgress>;
+    }else if(isCaseDeskView(view)&&(canReadType(user.role,view)||user.role==="client")){
+      content=<CaseDesk canAdvise={canReadType(user.role,"opinion")&&canEdit(selected)} compose={preset=>setForm({type:"opinion",preset})} key={[user.id,selected.id,view,manualRefresh].join("/")} projectId={selected.id} actorId={user.id} client={user.role==="client"} view={view} rows={byProject} request={request}>{canReadType(user.role,view)?content:null}</CaseDesk>;
+    }
+  }
+  if(caseLayout&&selected)return <CaseLayout key={user.id+selected.id+view} project={selected.id} projectName={selected.name}
+    entries={ledgerProject===selected.id?byProject.filter(e=>e.projectId===selected.id&&canReadType(user.role,e.type)):[]}
+    actor={user.id} role={user.role} view={view} logout={logout} request={request}>
+    {(error||message)&&<p role={error?"alert":"status"}>{error||message}</p>}
+    {content}
+    {user.role!=="client"&&["overview","projects","review"].includes(view)&&
+      <ProjectEvidence key={selected.id+user.id} project={selected.id} actor={user.id} request={request}/>}
+  </CaseLayout>;
+  return <div className="pw pw-layout" data-case-workspace={selected?.caseWorkbench||undefined} data-workspace={view}>
     <a className="pw-skip" href="#pw-page">跳至正文</a>
     <header className="pw-mast">
       <div className="pw-mast-brand"><button type="button" className="pw-menu-toggle" aria-label="导航菜单" aria-controls="pw-navigation" aria-expanded={mobile} onClick={()=>setMobile(!mobile)}><Menu size={19}/></button><Brand/></div>
       <div className="pw-mast-actions">
+        {selected?.caseWorkbench&&<button type="button" className="pw-button" onClick={()=>navigate("search",selected.id)}><Search size={15}/>搜索</button>}
         {user.role==="admin"&&<a href="/workbench/admin" className="pw-btn-link" aria-label="管理后台"><Settings2 size={16}/><span>管理后台</span></a>}
-        <button type="button" className="pw-button" aria-label={loading?"刷新中":"刷新数据"} disabled={loading} onClick={()=>void load()}><RefreshCw size={15}/><span>{loading?"刷新中":"刷新数据"}</span></button>
+        <button type="button" className="pw-button" aria-label={loading?"刷新中":"刷新数据"} disabled={loading} onClick={async()=>{if(await load())setManualRefresh(n=>n+1);}}><RefreshCw size={15}/><span>{loading?"刷新中":"刷新数据"}</span></button>
       </div>
     </header>
     <aside className={"pw-rail"+(mobile?" open":"")}>
-      <nav id="pw-navigation" className="pw-nav" aria-label="主导航">{groups.map(g=><section key={g.label}><h2>{g.label}</h2>{g.items.filter(i=>canReadType(user.role,i.id)).map(({id,name,icon:Icon})=><button key={id} aria-current={id===view?"page":undefined} onClick={()=>navigate(id,loc.project||projectId,demo&&(id==="flow"||id==="asset"||id==="valuation"))}><Icon size={17} strokeWidth={1.7}/>{name}</button>)}</section>)}
+      <nav id="pw-navigation" className="pw-nav" aria-label="主导航">{groups.map(g=><section key={g.label}><h2>{g.label}</h2>{g.items.filter(i=>(!selected?.caseWorkbench||i.id!=="event")&&(canReadType(user.role,i.id)||!!(selected?.caseWorkbench&&user.role==="client"&&isCaseDeskView(i.id)))).map(({id,name,icon:Icon})=><button key={id} aria-current={id===view?"page":undefined} onClick={()=>navigate(id,loc.project||projectId,demo&&(id==="flow"||id==="asset"||id==="valuation"))}><Icon size={17} strokeWidth={1.7}/>{selected?.caseWorkbench&&id==="investigation"?"产品投向追踪":name}</button>)}</section>)}
         {projectsReady&&archivedProjects.length>0&&<details className="pw-secondary-nav">
           <summary>归档项目</summary>
           {archivedProjects.map(p=><a key={p.id} href={"?"+new URLSearchParams({view,project:p.id})}>{p.name}</a>)}
@@ -933,12 +966,13 @@ export default function ProductWorkbench(){
         </div>
       <header className="pw-heading">
         <div className="pw-page-title"><h1>{title}</h1>{view==="projects"&&selected&&<span className="pw-project-code">{selected.id}</span>}</div>
+        {assetActions}
         {view==="projects"&&dataAvailable&&newProjectButton}
         {demo&&<Button onClick={()=>navigate(view,projectId)}>返回项目数据</Button>}
       </header>
       {(error||message)&&<p className="pw-status" role={error?"alert":"status"}>{error||message}</p>}{content}</div></main>
     {createProject&&<Dialog title="新建项目" onClose={()=>{if(!working)setCreateProject(false)}}><form className="pw-form" onSubmit={addProject}><FormField label="项目名称" wide><input required maxLength={200} value={pName} onChange={e=>setPName(e.target.value)}/></FormField><FormField label="项目说明" wide><textarea value={pDescription} onChange={e=>setPDescription(e.target.value)}/></FormField>{dialogError&&<p role="alert" className="pw-status pw-wide">{dialogError}</p>}<button className="pw-button main" disabled={working||!pName.trim()}>创建项目</button></form></Dialog>}
-    {form&&selected&&canEdit(selected)&&roleWrites[user.role].includes(form.type)&&<EntryForm key={form.entry?.id||form.type} kind={form.type} existing={form.entry} projects={scope} project={selected.id} actor={user.id} onWrite={save} onClose={()=>setForm(null)}/>}
+    {form&&selected&&canEdit(selected)&&roleWrites[user.role].includes(form.type)&&<EntryForm key={form.entry?.id||form.type} kind={form.type} existing={form.entry} preset={form.preset} projects={scope} project={selected.id} actor={user.id} onWrite={save} onClose={()=>setForm(null)}/>}
     {currentEntry&&!form&&<Dialog record title={currentEntry.title} onClose={()=>{if(!working)setInspect(null);}}>{!currentEntry.aiDraft&&currentEntry.type==="claim"&&<ClaimPaper record={currentEntry} project={projects.find(p=>p.id===currentEntry.projectId)}/>}<div className="pw-stack"><div className="pw-summary">
       {currentEntry.aiDraft&&<div className="pw-wide"><span className="pw-tag quiet">资料自动提取 · 待核</span></div>}
       {detailRow("所属项目",projects.find(p=>p.id===currentEntry.projectId)?.name||currentEntry.projectId)}{detailRow("记录类型",specs[currentEntry.type].label)}{!currentEntry.aiDraft&&detailRow("办理状态",currentEntry.status||"—")}{detailRow("经办人",currentEntry.assignee||"—")}{detailRow(specs[currentEntry.type].date,currentEntry.date||"—")}{detailRow("办理期限",currentEntry.dueDate||"—")}
@@ -952,8 +986,8 @@ export default function ProductWorkbench(){
       <RecordEvidence entry={currentEntry} managed={!!selected?.managedFiles} busy={working} download={s=>void downloadOrigin(currentEntry.projectId,s)}/>
       {!currentEntry.aiDraft&&publishable.includes(currentEntry.type)&&user.role!=="client"&&detailRow("发布范围",currentEntry.clientVisible?"项目委托人可见":"仅项目业务成员可见")}{(!recordSources(currentEntry).length||!recordSources(currentEntry).some(s=>s.source===currentEntry.source))&&detailRow("来源依据",<Source value={currentEntry.source}/>)}</div><div>{detailRow(specs[currentEntry.type].notes,<span style={{whiteSpace:"pre-wrap"}}>{currentEntry.notes||"—"}</span>)}</div>
       {isLegalKind(currentEntry.type)&&<LegalDetail kind={currentEntry.type} row={currentEntry} internal={user.role!=="client"} openOpinion={byProject.some(e=>e.type==="opinion"&&e.id===currentEntry.legalDetails?.opinionId)?()=>{const opinion=byProject.find(e=>e.type==="opinion"&&e.id===currentEntry.legalDetails?.opinionId);if(opinion)inspectEntry(opinion);}:undefined}/>}
-      {!currentEntry.aiDraft&&currentEntry.type==="review"&&writableOpinion(currentEntry)&&<ReviewDecisionForm key={currentEntry.id+currentEntry.version} row={currentEntry} onDecide={(status,details)=>recordDecision(currentEntry,status,details)}/>}
-      {!currentEntry.aiDraft&&currentEntry.type==="opinion"&&writableOpinion(currentEntry)&&<div className="pw-actions">{byProject.some(e=>e.type==="review"&&e.legalDetails?.opinionId===currentEntry.id&&e.legalDetails.submittedVersion===String(currentEntry.version))?<Button onClick={()=>{const target=byProject.find(e=>e.type==="review"&&e.legalDetails?.opinionId===currentEntry.id&&e.legalDetails.submittedVersion===String(currentEntry.version));if(target)inspectEntry(target);}}>查看本版复核记录</Button>:(!currentEntry.legalDetails?.assessment&&(recordSources(currentEntry).length>0||!currentEntry.notes?.trim()))?<Button onClick={()=>setForm({type:"opinion",entry:currentEntry})}>补充律师意见</Button>:<Button disabled={working} onClick={()=>void submitOpinion(currentEntry)}>将当前版本送审</Button>}</div>}
+      {!currentEntry.aiDraft&&currentEntry.type==="review"&&writableOpinion(currentEntry)&&(!currentEntry.legalDetails?.reviewerId||currentEntry.legalDetails.reviewerId===user.id||user.role==="admin")&&<ReviewDecisionForm key={currentEntry.id+currentEntry.version} row={currentEntry} onDecide={(status,details)=>recordDecision(currentEntry,status,details)}/>}
+      {!currentEntry.aiDraft&&currentEntry.type==="opinion"&&writableOpinion(currentEntry)&&<div className="pw-actions">{byProject.some(e=>e.type==="review"&&e.legalDetails?.opinionId===currentEntry.id&&e.legalDetails.submittedVersion===String(currentEntry.version))?<Button onClick={()=>{const target=byProject.find(e=>e.type==="review"&&e.legalDetails?.opinionId===currentEntry.id&&e.legalDetails.submittedVersion===String(currentEntry.version));if(target)inspectEntry(target);}}>查看本版复核记录</Button>:(!currentEntry.legalDetails?.assessment&&(recordSources(currentEntry).length>0||!currentEntry.notes?.trim()))?<Button onClick={()=>setForm({type:"opinion",entry:currentEntry})}>补充律师意见</Button>:<><Button disabled={working} onClick={()=>void submitOpinion(currentEntry)}>将当前版本送审</Button>{selected?.caseWorkbench&&<SubmitCaseReview project={currentEntry.projectId} actor={user.id} request={request} busy={working} submit={assignment=>void submitOpinion(currentEntry,assignment)}/>}</>}</div>}
       {!currentEntry.aiDraft&&currentEntry.type==="claim"&&<div><Button onClick={()=>window.print()}>打印申报工作底稿</Button></div>}{dialogError&&<p role="alert" className="pw-status">{dialogError}</p>}{roleWrites[user.role].includes(currentEntry.type)&&editable.some(p=>p.id===currentEntry.projectId)&&(currentEntry.aiDraft&&currentEntry.type==="followup"&&currentEntry.sourceFileId&&currentEntry.sourceEtag&&editable.some(p=>p.id===currentEntry.projectId&&p.managedFiles)?<CandidateFollowups projectId={currentEntry.projectId} fileId={currentEntry.sourceFileId} etag={currentEntry.sourceEtag} actorId={user.id} draftId={currentEntry.id} onAssigned={()=>{setInspect(null);void load();setMessage("已加入项目跟进。")}}/>:currentEntry.aiDraft&&currentEntry.type==="flow"?<ConfirmPayment key={currentEntry.id} entry={currentEntry} busy={working} confirm={value=>void adopt(currentEntry,value)} adopt={()=>void adopt(currentEntry)}/>:currentEntry.aiDraft?<Button primary disabled={working||currentEntry.cashConflict===true} onClick={()=>void adopt(currentEntry)}>{working?"正在采纳…":"已核对原文，采纳为正式记录"}</Button>:<div className="pw-actions"><Button primary onClick={()=>setForm({type:currentEntry.type,entry:currentEntry})}>编辑记录</Button><button className="pw-button danger" disabled={working} onClick={()=>void deleteEntry(currentEntry)}>删除记录</button></div>)}</div></Dialog>}
   </div>;
 }

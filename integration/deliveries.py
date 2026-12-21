@@ -3,6 +3,7 @@ import hashlib
 import json
 from uuid import uuid4
 
+import asset_alerts
 import business
 import managed_space
 from managed_workflow import project_cloud
@@ -58,7 +59,7 @@ def _scope(db, user, data, write=False, manager=False):
 def _sources(db, actor, project, origin, source):
     if origin == "note":
         n = db.execute("SELECT * FROM case_file_notes WHERE project=? AND id=?", (project, source)).fetchone()
-        if not n or not managed_space.can_reference(db,actor,project,n["file"]):
+        if not n or source in asset_alerts.hidden_notes(db,project) or not managed_space.can_reference(db,actor,project,n["file"]):
             raise ApiError(404, "阅卷依据不可用")
         anchor = json.loads(n["anchor"] or "{}")
         ref = {"fileId":n["file"],"etag":n["etag"],"location":n["location"],
@@ -69,6 +70,8 @@ def _sources(db, actor, project, origin, source):
         from investigation import report_sources
     elif origin == "reconciliation":
         from reconciliation import report_sources
+    elif origin == "fund-flow":
+        from fund_flows import report_sources
     else:
         raise ApiError(400, "请选择调查视角、交易专题或阅卷意见")
     return report_sources(db, actor, project, source)
@@ -125,25 +128,56 @@ def _permitted_attachments(db, person, project, rows):
         raise ApiError(409, "所选附件对接收人不可见，请调整附件或修订稿件")
 
 
+def _flow_readable(db,person,project,content):
+    # A publication keeps its figures at the approved version. Sharing still requires
+    # access to every contributing source, including files that were not sent as attachments.
+    ids={r["fileId"] for r in _refs(content["snapshot"])}
+    if not ids or not all(managed_space.can_reference(db,person,project,i) for i in ids):
+        return False
+    cloud=project_cloud(db,project,None)
+    try:
+        if hasattr(cloud,"find_files"):
+            current={f["id"]:f for f in cloud.find_files(ids)}
+            if current.keys()!=ids:
+                return False
+            for fid in ids:
+                cloud.check_listed(current[fid])
+        else:
+            for fid in ids:
+                cloud.check_read(fid)
+    except (ApiError,business.BusinessError) as exc:
+        if exc.status in (403,404,409):
+            return False
+        raise
+    return all(managed_space.can_reference(db,person,project,i) for i in ids)
+
+
 def _public(db, row, actor, preview=False):
     c = json.loads(row["content"])
+    if c.get("origin")=="note" and c["sourceId"] in asset_alerts.hidden_notes(db,row["project"]):
+        raise ApiError(404,"通报依据不可访问")
     if not preview and (row["state"] != "published" or c["recipient"] != actor["id"]):
         raise ApiError(404,"未找到可访问的通报")
     recipient = _recipient(db, row["project"], c)
     files = c["attachments"]
     _permitted_attachments(db,recipient,row["project"],files)
     _validate_files(db,recipient,row["project"],files,[f["fileId"] for f in files])
+    show_flow=c.get("shareFlow") and _flow_readable(db,recipient,row["project"],c)
     if _get(db,row["project"],row["id"])["version"] != row["version"]:
         raise ApiError(409,"发布状态已变化，请刷新")
     _permitted_attachments(db,_recipient(db,row["project"],c),row["project"],files)
-    return {"id":row["id"],"title":c["publicTitle"],"text":c["summary"],"edition":row["edition"],
+    result={"id":row["id"],"title":c["publicTitle"],"text":c["summary"],"edition":row["edition"],
             "cutoff":row["cutoff"],"publishedAt":row["publishedAt"],"attachments":files}
+    if show_flow and all(managed_space.can_reference(db,recipient,row["project"],ref["fileId"])
+                         for ref in _refs(c["snapshot"])):
+        result["flow"]=c["snapshot"]["flow"]
+    return result
 
 
 def _body(db, project, actor, data):
     text = lambda key,n,required=False: business._string(data.get(key,""),key,n,required)
     origin = text("origin",32,True)
-    source = text("sourceId",300,True)
+    source = text("sourceId",2000 if origin=="fund-flow" else 300,True)
     topic = text("topicId", 300)
     snapshot = _snapshot(db, actor, project, origin, source, topic)
     refs = _refs(snapshot)
@@ -155,6 +189,13 @@ def _body(db, project, actor, data):
                "attachments":_validate_files(db,actor,project,refs,chosen)}
     if content["recipient"]:
         _permitted_attachments(db, _recipient(db,project,content),project,content["attachments"])
+    if data.get("shareFlow") is True:
+        if origin!="fund-flow" or not content["recipient"]:
+            raise ApiError(400,"请先选择资金路径及其接收人")
+        if any(not row.get("refs") for row in snapshot["findings"]):
+            raise ApiError(409,"当前路径存在没有原件依据的登记，请先补全凭证")
+        _permitted_attachments(db,_recipient(db,project,content),project,refs)
+        content["shareFlow"]=True
     return content
 
 
@@ -172,10 +213,14 @@ def _current(db, actor, row, content, publishing):
         if not content["publicTitle"] or not content["summary"]:
             raise ApiError(400, "请填写对外标题与获准披露的摘要")
         _permitted_attachments(db, _recipient(db,row["project"],content),row["project"],content["attachments"])
+        if content.get("shareFlow"):
+            _permitted_attachments(db,_recipient(db,row["project"],content),row["project"],refs)
 
 
 def _internal(db, actor, row):
     c = json.loads(row["content"])
+    if c.get("origin")=="note" and c["sourceId"] in asset_alerts.hidden_notes(db,row["project"]):
+        raise ApiError(404,"底稿依据不可访问")
     if not all(managed_space.can_reference(db,actor,row["project"],r.get("fileId")) for r in _refs(c["snapshot"])):
         raise ApiError(404,"底稿依据不可访问")
     return {k:row[k] for k in ("id","family","edition","state","version","title","kind","cutoff","at","approvedBy","publishedAt")} | c
@@ -249,9 +294,10 @@ def dispatch(db, user, method, data):
                 except ApiError:
                     continue
                 items.append({k:item[k] for k in ("id","edition","title","state","kind","cutoff")})
+        hidden = set() if client else asset_alerts.hidden_notes(db,pid)
         notes = [] if client else [dict(r) for r in db.execute(
             "SELECT id,file,location,note FROM case_file_notes WHERE project=? ORDER BY at DESC LIMIT 150",(pid,))
-            if managed_space.can_reference(db,actor,pid,r["file"])]
+            if r["id"] not in hidden and managed_space.can_reference(db,actor,pid,r["file"])]
         return {"items":items,"notes":notes,"recipients":[] if client else _people(db,pid)}
     if op == "export":
         row = _get(db,pid,data.get("id"))
@@ -273,6 +319,8 @@ def dispatch(db, user, method, data):
             content = json.loads(row["content"])
             if "snapshot" not in item:
                 _permitted_attachments(db,_recipient(db,pid,content),pid,content["attachments"])
+                if item.get("flow"):
+                    _permitted_attachments(db,_recipient(db,pid,content),pid,_refs(content["snapshot"]))
             target = ("客户通报 · 接收人 " + content["recipient"]) if "snapshot" not in item else "内部底稿"
             business.append_audit(db,actor,"report.export",pid,row["id"],f"{target} · 第 {row['edition']} 版")
         return {"item":item}

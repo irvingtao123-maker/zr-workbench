@@ -110,6 +110,9 @@ export function LegalDetail({kind,row,internal,openOpinion}:{kind:LegalKind;row:
   return <>{!!fields.length&&<dl className="lg-details">{fields.map(f=><div key={f.id} className={f.long?"lg-wide":""}><dt>{f.label}{f.amount?"（元）":""}</dt><dd>{f.amount?amount(values[f.id]):values[f.id]}</dd></div>)}</dl>}
   {kind==="review"&&<div className="lg-compare"><section><h3>送审原文</h3><p>{values.submittedText||row.source||"尚未附送审原文。"}</p>{openOpinion&&<button type="button" className="pw-link" onClick={openOpinion}>查看当前法律判断及原件</button>}</section>
     <section><h3>差异与复核意见</h3><dl className="lg-details"><div className="lg-wide"><dt>差异或缺项</dt><dd>{values.differences||"尚未记录"}</dd></div><div className="lg-wide"><dt>复核意见</dt><dd>{values.decision||"尚未填写"}</dd></div></dl></section></div>}
+  {internal&&values.reviewNote&&<p className="pw-wide">复核要求　{values.reviewNote}</p>}
+  {internal&&values.caseLine&&<a href={"/workbench/?"+new URLSearchParams({view:"claim",project:row.projectId,doc:values.caseDoc,line:values.caseLine,version:values.caseEtag})}>回到原表第 {values.caseLine} 笔</a>}
+  {internal&&values.caseEvent&&<a href={"/workbench/?"+new URLSearchParams({view:"followup",project:row.projectId,event:values.caseEvent})}>查看关联进展</a>}
   {internal&&values.taskId&&<a className="pw-link" href={"/workbench/?"+new URLSearchParams({view:"followup",project:row.projectId,task:values.taskId})}>打开关联项目待办</a>}
   {internal&&!!history.length&&<section><h3>复核经过</h3><ol className="lg-history">{history.map((h,i)=><li key={i}><strong>{h.status}</strong> · {h.actor} · {new Date(h.at).toLocaleString("zh-CN")}<small>送审版本 {h.version}</small><p>{h.decision}</p>{h.differences&&<small>{h.differences}</small>}</li>)}</ol></section>}</>;
 }

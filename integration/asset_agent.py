@@ -1,6 +1,7 @@
 """Product investigations across the workbench's bound file space and approved public sources."""
 from contextlib import closing
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from datetime import date, timedelta
 from hashlib import sha256
@@ -12,9 +13,12 @@ import threading
 import time
 from uuid import uuid4
 
+import asset_alerts
 import asset_discovery
+import project_facts
 import asset_public_research as public
 import business
+import case_catalog
 import case_nodes
 import managed_folders
 import managed_space
@@ -36,9 +40,22 @@ def init(db):
         attempts INTEGER NOT NULL DEFAULT 0, result TEXT NOT NULL DEFAULT '{}', detail TEXT NOT NULL DEFAULT '',
         checkedAt TEXT NOT NULL DEFAULT '', inputKey TEXT NOT NULL DEFAULT '',
         PRIMARY KEY(project,product))""")
+    columns={r[1] for r in db.execute("PRAGMA table_info(asset_public_jobs)")}
+    for name,declaration in (("expires","REAL NOT NULL DEFAULT 0"),("approvalKey","TEXT NOT NULL DEFAULT ''"),
+                             ("oneShot","INTEGER NOT NULL DEFAULT 0")):
+        if name not in columns:
+            db.execute(f"ALTER TABLE asset_public_jobs ADD COLUMN {name} {declaration}")
     db.execute("""CREATE TABLE IF NOT EXISTS asset_gap_tasks(
         project TEXT NOT NULL REFERENCES biz_projects(id), fact TEXT NOT NULL, task TEXT NOT NULL REFERENCES case_actions(id),
         PRIMARY KEY(project,fact))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS asset_public_decisions(
+        project TEXT NOT NULL,product TEXT NOT NULL,fileId TEXT NOT NULL,etag TEXT NOT NULL,
+        source TEXT NOT NULL,digest TEXT NOT NULL,decision TEXT NOT NULL,task TEXT REFERENCES case_actions(id),
+        actor TEXT NOT NULL,at TEXT NOT NULL,PRIMARY KEY(project,product,fileId,etag,source,digest))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS asset_public_runs(
+        project TEXT NOT NULL,product TEXT NOT NULL,fileId TEXT NOT NULL,etag TEXT NOT NULL,
+        at TEXT NOT NULL,state TEXT NOT NULL,added INTEGER NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS asset_runs_product ON asset_public_runs(project,product,fileId,etag,at DESC)")
     db.execute("""CREATE TABLE IF NOT EXISTS asset_posted_cash(
         project TEXT NOT NULL, fact TEXT NOT NULL, entry TEXT NOT NULL REFERENCES biz_entries(id), PRIMARY KEY(project,fact))""")
     asset_discovery.init(db)
@@ -60,22 +77,55 @@ def _access(db,user,p,write=False):
     return scope,actor
 
 
-def catalog(db,p,cloud,actor=None):
+def catalog(db,p,cloud,actor=None,desk=False,extra_file=None):
     files={}
     directories=None
-    for item in cloud.list_files():
-        fid=item["id"]
-        if actor is not None:
-            if not managed_space.can_reference(db,actor,p,fid):
-                continue
-            try:
-                meta=cloud.check_listed(item)
-            except (ApiError,business.BusinessError) as exc:
-                if exc.status in (403,404,409):
-                    continue
-                raise
+    allowed=case_catalog.scope_files(db,p)
+    if allowed is not None and desk:
+        # The desk projects structured records, not the entire file queue. Verify the originals
+        # used by this projection, including the declaration that introduces the case products.
+        refs={row[0] for row in db.execute("""SELECT fileId FROM discovery_versions WHERE project=:p
+            AND format=:f AND state='ready' AND
+            (json_array_length(payload,'$.products')>0 OR json_array_length(payload,'$.facts')>0
+             OR json_array_length(payload,'$.supplements')>0 OR json_array_length(payload,'$.fields')>0)
+            UNION SELECT fileId FROM discovery_enrichment WHERE project=:p
+            UNION SELECT a.file FROM case_actions a JOIN asset_gap_tasks t ON a.id=t.task
+              WHERE t.project=:p AND a.file IS NOT NULL
+            UNION SELECT a.file FROM case_actions a JOIN asset_public_decisions d ON a.id=d.task
+              JOIN asset_public_jobs j ON j.project=d.project AND j.product=d.product AND j.fileId=d.fileId AND j.etag=d.etag
+              WHERE d.project=:p AND a.file IS NOT NULL AND j.enabled=1
+            UNION SELECT fileId FROM recon_rows WHERE project=:p""",{"p":p,"f":asset_discovery.FORMAT})}
+        refs.update((case_catalog.statement_id(db,p),extra_file))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_asset_links'").fetchone():
+            # 手工关联的标的证据也可能是无法抽取结构化字段的扫描件。
+            refs.update(row[0] for row in db.execute("""SELECT file FROM case_asset_links
+                WHERE project=? AND type='material' AND revoked IS NULL""",(p,)))
+        allowed.intersection_update(refs)
+    if allowed is not None and not allowed:
+        return files
+    if allowed is not None and isinstance(cloud,managed_space.ProjectSpace):
+        items=case_catalog.find_current_files(db,p,cloud,allowed) if desk else cloud.find_files(allowed)
+    else:
+        items=cloud.list_files()
+    items=[item for item in items if (allowed is None or item["id"] in allowed)
+           and (actor is None or managed_space.can_reference(db,actor,p,item["id"]))]
+    def checked(item):
+        try:
+            return cloud.check_listed(item)
+        except (ApiError,business.BusinessError) as exc:
+            if exc.status in (403,404,409):
+                return None
+            raise
+    if actor is not None:
+        if desk and allowed is not None and isinstance(cloud,managed_space.ProjectSpace) and len(items)>1:
+            with ThreadPoolExecutor(max_workers=min(4,len(items))) as pool:
+                items=list(pool.map(checked,items))
         else:
-            meta=item
+            items=map(checked,items)
+    for meta in items:
+        if meta is None:
+            continue
+        fid=meta["id"]
         displayed=managed_space.display_metadata(db,p,fid,meta)
         if actor is not None and meta.get("parentId"):
             if directories is None:
@@ -87,7 +137,7 @@ def catalog(db,p,cloud,actor=None):
     return files
 
 
-def _ledger_confirmation(db,p,files,snap):
+def _ledger_confirmation(db,p,files,snap,verified=None):
     """Reuse an audited transaction only when its identity and every extracted source agree."""
     import reconciliation
     products={v["id"]:v for v in snap["products"]}
@@ -95,14 +145,16 @@ def _ledger_confirmation(db,p,files,snap):
         loc=src["location"]
         match=re.fullmatch(r"(.+)![A-Z]+([1-9][0-9]*)",loc)
         return src["fileId"],src["etag"].strip('"'),(match.groups() if match else loc)
-    _,verified,_=reconciliation._book(db,p,files)
+    if verified is None:
+        _,verified,_=reconciliation._book(db,p,files)
     by_identity=defaultdict(list)
     for tx in verified.values():
         if tx["reference"]:
+            cash_direction={"refund-in":"income","refund-out":"expense"}.get(tx["direction"],tx["direction"])
             by_identity[(tx["observer"],tx["reference"],tx["payer"],tx["payee"],tx["currency"],
-                         tx["date"],Decimal(tx["amount"]),tx["direction"])].append(tx)
+                         tx["date"],Decimal(tx["amount"]),cash_direction)].append(tx)
     for fact in snap["facts"]:
-        if fact["kind"] not in asset_discovery.CASH or fact["status"]!="candidate" or fact["reviewedBy"] or not fact["reference"]:
+        if fact["kind"] not in asset_discovery.CASH or fact["status"] not in ("confirmed","candidate") or not fact["reference"]:
             continue
         product=products.get(fact["productId"])
         if not product or product["ambiguous"] or not fact["amount"]:
@@ -112,7 +164,7 @@ def _ledger_confirmation(db,p,files,snap):
         if len(matches)==1:
             tx=matches[0]
             if {anchor(s) for s in fact["sources"]} <= {anchor(s) for s in tx["evidence"]}:
-                fact.update(status="confirmed",reviewedBy="资金核对台账",ledgerTransactionId=tx["id"])
+                fact.update(status="confirmed",reviewedBy=fact["reviewedBy"] or "资金核对台账",ledgerTransactionId=tx["id"])
 
 
 def _post_cash(db,user,actor,project,product,fact,files):
@@ -166,14 +218,30 @@ def _post_cash(db,user,actor,project,product,fact,files):
     return {"entryId":entry["id"]}
 
 
+def _approval_key(product):
+    return asset_discovery._id(*(product.get(k,"") for k in ("id","name","issuer","code","term")))
+
+
 def _approved_source(product,job):
-    return product and not product["ambiguous"] and any(
+    return product and not product["ambiguous"] and (not job["expires"] or job["expires"]>time.time()) and (
+        not job["approvalKey"] or job["approvalKey"]==_approval_key(product)) and any(
         s["fileId"]==job["fileId"] and same_version(s["etag"],job["etag"]) for s in product["sources"])
 
 
 def _manager_active(db,p,uid,file_id):
     import asset_model
     return asset_model._owner_allowed(db,p,file_id,uid)
+
+
+def _saved_public_result(payload):
+    result=json.loads(payload)
+    if not isinstance(result,dict):
+        return {}
+    if "sources" in result:
+        # Older jobs may contain source identifiers without a saved disclosure record.
+        sources=result["sources"]
+        result["sources"]=[s for s in sources if isinstance(s,dict) and isinstance(s.get("id"),str) and s["id"]] if isinstance(sources,list) else []
+    return result
 
 
 def _public_view(db,p,products,files):
@@ -187,10 +255,67 @@ def _public_view(db,p,products,files):
                  _manager_active(db,p,row["owner"],row["fileId"]))
         state=row["state"] if current or not enabled else "stale"
         visible[row["product"]]=dict(enabled=enabled and current,revision=row["revision"],
+            expires=row["expires"],oneShot=bool(row["oneShot"]),nextAt=row["nextAt"] if enabled and current and state not in ("paused","finished") else None,
             state=state,query=row["query"] if current else product["name"],terms=json.loads(row["terms"]) if current else [],
             detail=row["detail"] if current else "授权人或产品依据已变化，请由项目负责人重新确认。",
-            checkedAt=row["checkedAt"] if current else "",results=json.loads(row["result"]) if enabled and current else {})
+            checkedAt=row["checkedAt"] if current else "",results=_saved_public_result(row["result"]) if enabled and current else {})
+        if current and enabled:
+            source_key=(p,row["product"],row["fileId"],row["etag"])
+            visible[row["product"]]["runs"]=[dict(r) for r in db.execute(
+                "SELECT at,state,added FROM asset_public_runs WHERE project=? AND product=? AND fileId=? AND etag=? ORDER BY at DESC,rowid DESC LIMIT 12",source_key)]
+            result=visible[row["product"]]["results"]
+            if "sources" in result:
+                asset_alerts.annotate(db,row,result["sources"],files)
+                result["sources"]=[s for s in result["sources"] if not s.get("superseded")]
     return visible
+
+
+def _decide_public(db,user,actor,p,product,data,files):
+    """Only act on a current result of an active grant; preserve the cited version for handover."""
+    if not product:
+        raise ApiError(409,"产品依据已变化，请刷新")
+    pid=product["id"]
+    row=db.execute("SELECT * FROM asset_public_jobs WHERE project=? AND product=?",(p,pid)).fetchone()
+    if (not row or not row["enabled"] or row["revision"]!=data.get("revision")
+            or row["fileId"] not in files or not _approved_source(product,row)
+            or not _manager_active(db,p,row["owner"],row["fileId"])):
+        raise ApiError(409,"授权或产品依据已变化，请刷新")
+    decision=business._choice(data.get("decision"),{"accept","dismiss"},"线索处理")
+    sid=business._string(data.get("sourceId"),"公告编号",240,True)
+    digest=business._string(data.get("digest"),"公告版本",80,True)
+    sources=_saved_public_result(row["result"]).get("sources",[])
+    asset_alerts.annotate(db,row,sources)
+    hit=next((s for s in sources if not s.get("superseded") and s["id"]==sid and s.get("sha256")==digest),None)
+    if not hit:
+        raise ApiError(409,"公告已换版，请核对最新原文")
+    key=(p,pid,row["fileId"],row["etag"],sid,digest)
+    if hit.get("decision"):
+        if hit["decision"]!=decision:
+            raise ApiError(409,"此版本已处理，请刷新")
+        return {"ok":True,"taskId":hit.get("taskId")}
+    task=None
+    if decision=="accept":
+        from case_redact import mask_aliases
+        assignee=business._string(data.get("assigneeId",actor["id"]),"经办人",200,True)
+        if not case_nodes._members(db,p,actor).get(assignee,{}).get("canReview"):
+            raise ApiError(400,"请选择有办理权限的项目团队成员")
+        due=business._date(data.get("dueDate",""))
+        requirement=mask_aliases(business._string(data.get("requirement",""),"核查要求",600)) or "核验公告原文及与本产品的关联，补充依据。"
+        request="disclosure-"+sha256(json.dumps(key).encode()).hexdigest()
+        base={"projectId":p,"expectedActorId":actor["id"],"requestId":request}
+        title=str(hit.get("title") or "公开披露")
+        ref=next(s for s in product["sources"] if s["fileId"]==row["fileId"] and same_version(s["etag"],row["etag"]))
+        note=("产品："+product["name"]+"\n核查要求："+requirement+"\n公告："+title+
+              "\n原文："+str(hit.get("url",""))+"\n第 "+str(hit.get("page") or 1)+" 页："+str(hit.get("quote","")))
+        result=case_nodes.dispatch(db,user,"POST",dict(base,action="add-note",fileId=ref["fileId"],
+            etag=ref["etag"],location=ref["location"][:200],note=note[:3800]))
+        task=case_nodes.dispatch(db,user,"POST",dict(base,action="note-task",noteId=result["noteId"],
+            nodeTitle="公开披露核查",title=("核查公告 · "+title)[:200],assigneeId=assignee,dueDate=due,
+            dueBasis="项目核查安排" if due else ""))["taskId"]
+    db.execute("INSERT INTO asset_public_decisions VALUES(?,?,?,?,?,?,?,?,?,?)",
+               (*key,decision,task,actor["id"],business._now()))
+    business.append_audit(db,actor,"asset.public-"+decision,p,pid,sid)
+    return {"ok":True,"taskId":task}
 
 
 def _configure_public(db,actor,p,product,data,action):
@@ -203,7 +328,23 @@ def _configure_public(db,actor,p,product,data,action):
         if row:
             db.execute("""UPDATE asset_public_jobs SET enabled=0,revision=revision+1,state='off',
                 terms='[]',result='{}',checkedAt='',detail='',lease='' WHERE project=? AND product=?""",(p,pid))
+    elif action=="pause-public":
+        if not row or not row["enabled"] or row["state"] in ("paused","finished"):
+            raise ApiError(409,"请刷新后检查跟踪状态")
+        # A pause cancels the worker lease, but keeps evidence and the original authorization.
+        db.execute("""UPDATE asset_public_jobs SET revision=revision+1,state='paused',lease=''
+                      WHERE project=? AND product=?""",(p,pid))
+    elif action=="resume-public":
+        if (not row or not row["enabled"] or row["state"]!="paused" or not _approved_source(product,row)
+                or not _manager_active(db,p,row["owner"],row["fileId"])):
+            raise ApiError(409,"产品依据或授权已变更，请重新授权")
+        db.execute("""UPDATE asset_public_jobs SET revision=revision+1,state='queued',nextAt=0,lease=''
+                      WHERE project=? AND product=?""",(p,pid))
     elif action=="refresh-public":
+        if row and row["oneShot"] and row["state"] in ("paused","finished"):
+            raise ApiError(409,"单次检索已经结束，请重新授权")
+        if row and row["state"]=="paused":
+            raise ApiError(409,"请先恢复跟踪")
         if not row or not row["enabled"] or not _approved_source(product,row):
             raise ApiError(409,"请先确认本版本的外查授权")
         if row["state"]!="running":
@@ -224,12 +365,17 @@ def _configure_public(db,actor,p,product,data,action):
         except ValueError as exc:
             raise ApiError(400,str(exc)) from None
         source=product["sources"][0]
+        days=data.get("days",30)
+        if type(days) is not int or not 1<=days<=365 or data.get("mode","continuous") not in ("once","continuous"):
+            raise ApiError(400,"请核对外查有效期和用途")
         db.execute("""INSERT INTO asset_public_jobs(project,product,query,terms,fileId,etag,owner,enabled,revision,state)
             VALUES(?,?,?,?,?,?,?,1,?,'queued') ON CONFLICT(project,product) DO UPDATE SET
             query=excluded.query,terms=excluded.terms,fileId=excluded.fileId,etag=excluded.etag,owner=excluded.owner,
             enabled=1,revision=excluded.revision,state='queued',nextAt=0,lease='',attempts=0,
             result='{}',detail='',checkedAt='',inputKey=''""",
             (p,pid,name,json.dumps(approved,ensure_ascii=False),source["fileId"],source["etag"],actor["id"],rev+1))
+        db.execute("UPDATE asset_public_jobs SET expires=?,approvalKey=?,oneShot=? WHERE project=? AND product=?",
+                   (time.time()+days*86400,_approval_key(product),int(data.get("mode")=="once"),p,pid))
     business.append_audit(db,actor,"asset."+action,p,pid,product["name"])
 
 
@@ -269,14 +415,15 @@ def dispatch(db,user,method,data):
         raise ApiError(409,"当前身份已变化，请刷新")
     write=method=="POST"
     _,actor=_access(db,user,p,write)
-    if write and data.get("action") in ("revoke-public","revoke-model"):
+    if write and data.get("action") in ("pause-public","revoke-public","revoke-model"):
         # Stopping external access must also work while the original or the cloud is offline.
         with business._transaction(db,True):
             scope,actor=_access(db,user,p,True)
             business._project_manager(scope)
-            if data["action"]=="revoke-public":
+            if data["action"] in ("pause-public","revoke-public"):
                 pid=business._string(data.get("productId"),"产品编号",180,True)
-                _configure_public(db,actor,p,{"id":pid,"name":"取消公开检索"},data,data["action"])
+                label="暂停跟踪" if data["action"]=="pause-public" else "取消公开检索"
+                _configure_public(db,actor,p,{"id":pid,"name":label},data,data["action"])
                 result={"ok":True}
             else:
                 fid=business._string(data.get("fileId"),"文件编号",512,True)
@@ -288,7 +435,7 @@ def dispatch(db,user,method,data):
         wake()
         return result
     cloud=project_cloud(db,p,None)
-    files=catalog(db,p,cloud,actor)
+    files=catalog(db,p,cloud,actor,desk=data.get("view")=="desk" or write,extra_file=data.get("fileId"))
     with business._transaction(db,write):
         scope,actor=_access(db,user,p,write)
         files={fid:f for fid,f in files.items() if managed_space.can_reference(db,actor,p,fid)}
@@ -301,7 +448,20 @@ def dispatch(db,user,method,data):
             return dict(actorId=actor["id"],files=listing,canManageResearch=can_manage,
                         modelFiles={fid:asset_model.status(db,p,meta) for fid,meta in files.items()})
         allowed=asset_model.allowed_models(db,p)
-        snap=asset_discovery.snapshot(db,p,files,allowed_models=allowed)
+        snap=asset_discovery.snapshot(db,p,files,allowed_models=allowed,
+                                      include_fields=view=="desk" or data.get("action")=="review-field")
+        if "opinion" not in business.READ_TYPES[actor["role"]]:
+            snap["fields"]=[item for item in snap["fields"] if item["category"]!="意见争点"]
+        if view=="desk":
+            import case_sources
+            case_sources.label_products(snap)
+        if write and data.get("action")=="review-field":
+            if not case_nodes._manage(scope):
+                raise ApiError(403,"无资料复核权限")
+            return project_facts.review(db,p,actor,snap["fields"],data)
+        for field in snap["fields"]:
+            field.pop("_key",None)
+            field.pop("_basis",None)
         if view=="attribution":
             return dict(actorId=actor["id"],canEdit=case_nodes._manage(scope),
                         products=[{k:prod[k] for k in ("id","name","issuer","term","code")} for prod in snap["products"]
@@ -309,6 +469,28 @@ def dispatch(db,user,method,data):
                         facts=[fact for fact in snap["facts"] if not fact["productId"] and fact["ownership"]!="公司固有"])
         _ledger_confirmation(db,p,files,snap)
         products={v["id"]:v for v in snap["products"]}
+        if write and data.get("action") in ("merge-alias","split-alias"):
+            return asset_discovery.revise_alias(db,p,products,actor["id"],data)
+        if write and data.get("action")=="batch-public":
+            business._project_manager(scope)
+            picks=data.get("items")
+            if (data.get("provider")!="cninfo" or not isinstance(picks,list) or not 1<=len(picks)<=200
+                    or not all(isinstance(i,dict) and isinstance(i.get("productId"),str) for i in picks)
+                    or len({i["productId"] for i in picks})!=len(picks)):
+                raise ApiError(400,"请逐项选择公告来源和产品")
+            for item in picks:
+                product=products.get(item["productId"])
+                if (not product or not product["sources"] or item.get("basis")!=_approval_key(product)
+                        or item.get("file")!=product["sources"][0]["fileId"]
+                        or item.get("etag")!=product["sources"][0]["etag"]):
+                    raise ApiError(409,"产品或依据已变化，请重新核对授权")
+                _configure_public(db,actor,p,product,dict(query=item.get("query"),revision=item.get("revision"),
+                                  days=data.get("days"),mode=data.get("mode")),"authorize-public")
+            wake()
+            return dict(authorized=len(picks))
+        if not write and can_manage:
+            for product in products.values():
+                product["basis"]=_approval_key(product)
         import ai_drafts
         posted_rows=db.execute("""SELECT a.fact,e.* FROM asset_posted_cash a
             JOIN biz_entries e ON e.id=a.entry WHERE a.project=? AND e.deleted=0""",(p,))
@@ -329,6 +511,8 @@ def dispatch(db,user,method,data):
             linked={f["id"]:tasks[k] for f in facts.values() if f["kind"] in ("gap","disposal","valuation")
                     and f["sources"] and (k:=_gap_key(f)) in tasks}
             if view=="desk":
+                import asset_property
+                snap["properties"]=asset_property.snapshot(db,p,snap,files)
                 del snap["files"]
             else:
                 snap["modelFiles"]={fid:asset_model.status(db,p,meta) for fid,meta in files.items()}
@@ -337,7 +521,7 @@ def dispatch(db,user,method,data):
                 assignees=[m for m in case_nodes._members(db,p,actor).values() if m["role"]!="client"],
                 publicResearch=_public_view(db,p,products,files),
                 gapTasks={fid:t["task"] for fid,t in linked.items()},
-                linkedTasks={fid:{k:t[k] for k in ("task","title","assigneeId","dueDate","state")} for fid,t in linked.items()})
+                linkedTasks={fid:dict(asset_alerts.task(db,p,t["task"],files),task=t["task"]) for fid,t in linked.items()})
         action=data.get("action")
         if action=="authorize-model":
             meta=files.get(business._string(data.get("fileId"),"文件编号",512,True))
@@ -348,12 +532,14 @@ def dispatch(db,user,method,data):
             result=asset_model.set_grant(db,user,p,meta,True,data.get("revision",0))
         else:
             pid=business._string(data.get("productId",""),"产品编号",180)
-            if action in ("authorize-public","refresh-public"):
+            if action in ("authorize-public","refresh-public","resume-public"):
                 business._project_manager(scope)
                 if pid not in products:
                     raise ApiError(409,"产品识别依据已变化，请刷新")
                 _configure_public(db,actor,p,products[pid],data,action)
                 result={"ok":True}
+            elif action=="decide-public":
+                return _decide_public(db,user,actor,p,products.get(pid),data,files)
             elif action=="assign-product":
                 fid=business._string(data.get("factId"),"调查记录",180,True)
                 reason=business._string(data.get("reason"),"归属依据",600,True)
@@ -402,7 +588,7 @@ def _job_source(db,p,cloud,row):
 def public_tick(db,p,cloud,files):
     import asset_model
     now=time.time()
-    rows=db.execute("SELECT * FROM asset_public_jobs WHERE project=? AND enabled=1 ORDER BY nextAt",(p,)).fetchall()
+    rows=db.execute("SELECT * FROM asset_public_jobs WHERE project=? AND enabled=1 AND state NOT IN ('paused','finished') ORDER BY nextAt",(p,)).fetchall()
     if not rows:
         return
     snap=asset_discovery.snapshot(db,p,files,allowed_models=asset_model.allowed_models(db,p))
@@ -422,7 +608,7 @@ def public_tick(db,p,cloud,files):
         token=uuid4().hex
         with db:
             claimed=db.execute("""UPDATE asset_public_jobs SET state='running',lease=?,nextAt=?
-                WHERE project=? AND product=? AND revision=? AND enabled=1 AND lease=? AND nextAt=?""",
+                WHERE project=? AND product=? AND revision=? AND enabled=1 AND state!='paused' AND lease=? AND nextAt=?""",
                 (token,now+600,p,pid,row["revision"],row["lease"],row["nextAt"])).rowcount
         if not claimed:
             continue
@@ -445,15 +631,10 @@ def public_tick(db,p,cloud,files):
             state=("partial" if not result["complete"] else "complete") if result["sources"] else ("partial" if not result["complete"] else "empty")
             detail="；".join(result.get("notices",[]))
             checked=business._now()
-            old=json.loads(row["result"])
-            sources={s["id"]:{**s,"change":"previous"} for s in old.get("sources",[])}
-            for src in result["sources"]:
-                prev=sources.get(src["id"])
-                src["change"]="new" if not prev else ("updated" if src["sha256"]!=prev["sha256"] else "current")
-                src["firstSeenAt"]=prev.get("firstSeenAt",prev["retrievedAt"]) if prev else checked
-                sources[src["id"]]=src
-            result["sources"]=sorted(sources.values(),key=lambda s:(s["publishedAt"],s["id"]),reverse=True)
-            result["since"]=since
+            old=_saved_public_result(row["result"])
+            sources,added=asset_alerts.merge(old.get("sources",[]),result["sources"],checked,
+                                             (p,pid,row["fileId"],row["etag"]))
+            result=dict(result,sources=sources,since=since)
             if sources and state=="empty":
                 state="complete"
             payload=json.dumps(result,ensure_ascii=False)
@@ -469,9 +650,15 @@ def public_tick(db,p,cloud,files):
         attempts=row["attempts"]+1 if retry else 0
         after=min(21600,60*2**min(attempts,8)) if retry else PUBLIC_INTERVAL
         with db:
-            db.execute("""UPDATE asset_public_jobs SET state=?,result=?,detail=?,checkedAt=?,nextAt=?,attempts=?,
+            updated=db.execute("""UPDATE asset_public_jobs SET state=?,result=?,detail=?,checkedAt=?,nextAt=?,attempts=?,
                 lease='',inputKey=? WHERE project=? AND product=? AND enabled=1 AND revision=? AND lease=?""",
-                (state,payload,detail,checked,time.time()+after,attempts,inputs,p,pid,row["revision"],token))
+                ("finished" if row["oneShot"] else state,payload,
+                 "单次检索未完成，请重新授权" if row["oneShot"] and retry else detail,checked,time.time()+after,attempts,inputs,p,pid,row["revision"],token))
+            if updated.rowcount:
+                if state=="retry":
+                    added=0
+                db.execute("INSERT INTO asset_public_runs VALUES(?,?,?,?,?,?,?)",
+                           (p,pid,row["fileId"],row["etag"],business._now(),state,added))
         return
 
 
@@ -491,13 +678,14 @@ def start(database):
                         project=db.execute("SELECT archived FROM biz_projects WHERE id=?",(p,)).fetchone()
                         if project and not project["archived"]:
                             enabled=(kind=="local" or (kind=="public" and db.execute(
-                                "SELECT 1 FROM asset_public_jobs WHERE project=? AND enabled=1 LIMIT 1",(p,)).fetchone())
+                                "SELECT 1 FROM asset_public_jobs WHERE project=? AND enabled=1 AND state!='paused' LIMIT 1",(p,)).fetchone())
                                 or (kind=="model" and asset_model.pending(db,p)))
                             if enabled:
                                 cloud=project_cloud(db,p,None)
                                 files=catalog(db,p,cloud)
                                 if kind=="local":
-                                    if asset_discovery.sync(db,p,cloud,files)>=8:
+                                    batch=24
+                                    if asset_discovery.sync(db,p,cloud,files,limit=batch)>=batch:
                                         delay=1
                                 elif kind=="public":
                                     public_tick(db,p,cloud,files)

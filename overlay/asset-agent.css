@@ -55,3 +55,10 @@
 .aa-period-compare{border-top:1px solid var(--border);padding:14px 0;margin-top:10px}
 .aa-period-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:14px;margin:10px 0}
 .aa-period-pair>div{display:grid;gap:4px;min-width:0}.aa-period-pair a{overflow-wrap:anywhere;font-size:13px}.aa-period-pair strong{font-variant-numeric:tabular-nums}
+.aa-desk.aa-inventory{padding:0;background:transparent;border:0}
+.aa-inventory-filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;margin-block:0 16px}
+.aa-inventory-filters label{display:inline-flex;align-items:center;gap:7px;font-size:.83rem;color:#486158}
+.aa-inventory .aa-inventory-filters select,.aa-inventory .aa-inventory-filters input{max-width:min(52vw,24rem);font:inherit}
+.aa-inventory-inspector{margin-top:18px;border-top:1px solid var(--border,#d8e2dc);padding-top:12px}
+.aa-inventory-inspector>.pw-link{float:right}.aa-inventory-inspector .aa-inspector{border:0;padding:0;width:min(100%,780px)}
+@media(max-width:600px){.aa-inventory-filters{gap:7px 10px;margin-block-end:12px}.aa-inventory-inspector>.pw-link{float:none}}

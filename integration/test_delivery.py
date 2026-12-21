@@ -68,6 +68,52 @@ class DeliveryTest(unittest.TestCase):
             func(*args, **kw)
         self.assertEqual(problem.exception.status,code)
 
+    def test_team_reports_recheck_sources_membership_and_export_on_every_read(self):
+        import project_journal
+        def journal(who, action=None, **fields):
+            args = dict(projectId="P", expectedActorId=who, **fields)
+            if action:
+                args["action"] = action
+            return project_journal.dispatch(self.db, self.users[who], "journal", "POST" if action else "GET", args)
+
+        self.patch(patch("managed_workflow.project_cloud", return_value=self.cloud))
+        self.cloud.find_files.side_effect = lambda ids: [self.cloud.check_read(fid) for fid in ids]
+        journal("law", "work", requestId=str(uuid4()), day="2026-01-02", description="仅在团队内讨论",
+                outcome="需要特别核查", file="f", etag="v1")
+        scope = dict(period="month", day="2026-01-01")
+        draft = journal("lead", view="report", **scope)
+        self.assertEqual(draft["summary"]["outcomes"], 1)
+        self.fails(403, journal, "law", "approve-report", **scope, fingerprint=draft["fingerprint"])
+        saved = journal("lead", "approve-report", **scope, fingerprint=draft["fingerprint"])
+        rid = saved["id"]
+        self.assertEqual(self.req("a")["items"], [])
+        self.assertEqual(self.req("lead")["items"], [])
+        self.assertEqual(journal("lead", "export-report", reportId=rid)["total"], 1)
+        self.assertIn("仅在团队内讨论", str(journal("law", view="report", reportId=rid)))
+        for who in ("a", "b"):
+            self.fails(403, journal, who, view="report", reportId=rid)
+            self.fails(403, journal, who, "export-report", reportId=rid)
+            self.fails(404, self.req, who, "export", id=rid)
+        self.db.execute("UPDATE biz_members SET access='viewer' WHERE userId='law'")
+        self.db.commit()
+        self.fails(403, journal, "law", "export-report", reportId=rid)
+        self.etag = "v2"
+        restricted = journal("lead", view="report", **scope)
+        self.assertEqual(restricted["summary"]["records"], 0)
+        self.assertNotIn("仅在团队内讨论", str(restricted))
+        self.assertEqual(restricted["versions"], [])
+        self.fails(404, journal, "lead", view="report", reportId=rid)
+        self.fails(404, journal, "lead", "export-report", reportId=rid)
+        self.etag = "v1"
+        self.cloud.find_files.side_effect = lambda ids: []
+        self.fails(404, journal, "lead", "export-report", reportId=rid)
+        self.cloud.find_files.side_effect = lambda ids: [self.cloud.check_read(fid) for fid in ids]
+        self.db.execute("UPDATE biz_users SET status='disabled' WHERE id='lead'")
+        self.db.commit()
+        self.fails(403, journal, "lead", view="report", reportId=rid)
+        self.fails(403, journal, "lead", "export-report", reportId=rid)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM biz_audit WHERE action='work.report.export'").fetchone()[0], 1)
+
     def test_public_projection_export_receipt_and_revocation(self):
         rid = self.draft(attachments=["f"])
         self.assertEqual(self.req("a")["items"],[])

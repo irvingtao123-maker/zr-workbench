@@ -101,6 +101,24 @@ class DiscoveryTests(unittest.TestCase):
         with self.assertRaises(business.BusinessError):
             self.decide(row,"confirmed")
 
+    def test_contract_ceiling_stays_distinct_from_target_and_from_other_amounts(self):
+        self.cloud.put("draft","产品名称：瑞一期。\n合同约定投资上限为人民币 13,500,000 元。授权金额以分笔申请为准。\n"
+                       "投资标的：仓储项目贷款债权。\n合同约定投资 100 万元。合同约定投资不超过 300 万元。","合同摘录.txt")
+        self.sync()
+        contracts={f["amount"]:f for f in self.snapshot()["facts"] if f["kind"]=="contract"}
+        self.assertEqual({amount:f["amountBasis"] for amount,f in contracts.items()},
+                         {"13500000.00":"ceiling","1000000.00":"unknown","3000000.00":"ceiling"})
+        cap=contracts["13500000.00"]
+        self.assertFalse(cap["target"])
+        self.decide(cap,"confirmed")
+        approved=next(f for f in self.snapshot()["facts"] if f["id"]==cap["id"])
+        self.assertEqual((approved["amountBasis"],approved["status"]),("ceiling","confirmed"))
+        target=next(f for f in self.snapshot()["facts"] if f["label"]=="约定投向")
+        self.assertEqual((target["amount"],target["target"]),("","仓储项目贷款债权"))
+        fx={"amount":"1000000.00","currency":"USD","sources":[{"quote":"约定投资以人民币 100 万元为上限。"}]}
+        self.assertEqual(discovery._contract_basis(fx),"unknown")
+        self.assertEqual(discovery._contract_basis({**fx,"currency":"CNY"}),"ceiling")
+
     def test_contradictory_receipts_can_be_disambiguated_without_double_count(self):
         self.cloud.put("0","产品名称：瑞一期。项目账户：A1。","合同.txt")
         header="日期,付款账户,收款账户,金额,流水号,收付口径,币种"

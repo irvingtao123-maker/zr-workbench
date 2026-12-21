@@ -16,7 +16,8 @@ import business as biz
 import managed_space
 from managed_workflow import project_cloud
 
-KINDS = {"income":"实收", "expense":"实付", "internal":"内部调拨", "contract":"合同约定", "claim":"待核余额"}
+KINDS = {"income":"实收", "expense":"实付", "internal":"内部调拨",
+         "refund-in":"收到退款", "refund-out":"退回款项", "contract":"合同约定", "claim":"待核余额"}
 FIELDS = ("date", "payer", "payee", "amount", "currency", "reference", "direction", "credit", "debit")
 SCALES = {"CNY":2,"HKD":2,"USD":2,"EUR":2,"GBP":2,"JPY":0,"SGD":2,"AUD":2,"CAD":2,"CHF":2,"KRW":0,"KWD":3}
 MAX_ROWS = 10000
@@ -47,6 +48,8 @@ def init(db):
     ]
     for sql in statements:
         db.execute(sql)
+    import fund_flows
+    fund_flows.init(db)
 
 def _s(d,k,n=160,required=True):
     return biz._string(d.get(k,""), k, n, required)
@@ -79,11 +82,19 @@ def _scope(db,uid,pid,write=False):
         raise biz.BusinessError(403,"资金核对仅向项目办理团队开放")
     return actor
 
-def _catalog(db,pid):
+def _catalog(db,pid,flow=None):
+    import case_catalog
     cloud=project_cloud(db,pid,None)
     if cloud is None:
         raise biz.BusinessError(409,"未绑定项目资料目录")
-    return cloud,{f["id"]:f for f in cloud.list_files()}
+    allowed=case_catalog.scope_files(db,pid)
+    if flow is not None and allowed is not None and isinstance(cloud,managed_space.ProjectSpace):
+        from fund_flows import required_files
+        refs=required_files(db,pid,flow)
+        if refs is not None:
+            files=case_catalog.find_current_files(db,pid,cloud,allowed&refs)
+            return cloud,{f["id"]:f for f in files}
+    return cloud,{f["id"]:f for f in cloud.list_files() if allowed is None or f["id"] in allowed}
 
 def _permitted_files(db,pid,actor,catalog):
     return {fid:managed_space.display_metadata(db,pid,fid,f) for fid,f in catalog.items()
@@ -342,7 +353,7 @@ def _aggregate(transactions):
     for tx in transactions:
         c,d=tx["currency"],tx["direction"]
         totals[c][d]+=tx["minor"]
-        if d in ("income","expense","internal"):
+        if d not in ("contract","claim"):
             edges[(c,d,tx["payer"],tx["payee"])]+=tx["minor"]
     return ([{"currency":c,**{d:_fmt(amount,c) for d,amount in vals.items()}} for c,vals in sorted(totals.items())],
             [{"currency":c,"direction":d,"payer":p,"payee":q,"amount":_fmt(amount,c)}
@@ -458,10 +469,14 @@ def dispatch(db,user,method,data):
     pid=_s(data,"projectId")
     action=data.get("action","")
     _scope(db,uid,pid,write)
-    cloud,catalog=_catalog(db,pid)
+    is_flow=data.get("view") in ("flow","flows") or action in ("allocate","revoke-allocation","flow-gap-task")
+    cloud,catalog=_catalog(db,pid,data if is_flow else None)
+    if is_flow:
+        import fund_flows
+        catalog=fund_flows.readable_catalog(db,pid,actor,cloud,catalog,data)
     fid=tag=None
     tab=None
-    if write and action in ("sample","import","manual","period"):
+    if write and action in ("sample","import","manual","period","allocate"):
         fid=_s(data,"fileId",600); tag=_s(data,"etag",600)
         managed_space.require_reference(db,user,pid,fid)
         current=catalog.get(fid)
@@ -471,7 +486,7 @@ def dispatch(db,user,method,data):
             with cloud.download(fid,tag) as response: body=response.read(8*1024*1024+1)
             if len(body)>8*1024*1024: raise biz.BusinessError(413,"表格超过导入上限")
             tab=_table(current["name"],body,data.get("sheet"))
-        else:
+        elif action!="allocate":
             if cloud.check_read(fid)["etag"]!=tag: raise biz.BusinessError(409,"原件版本已变化")
     with biz._transaction(db,write):
         actor=_scope(db,uid,pid,write)
@@ -481,6 +496,9 @@ def dispatch(db,user,method,data):
             sheets,headers,bodyrows=tab
             return {"sheets":sheets,"headers":headers,"mapping":bank_columns(headers),"samples":[v for _,v in bodyrows[:3]],"count":len(bodyrows)}
         if not write:
+            if data.get("view") in ("flow","flows"):
+                import fund_flows
+                return fund_flows.page(db,actor,pid,data,files,*_book(db,pid,files))
             return _page(data,pid,db,files,*_book(db,pid,files))
         key=_s(data,"requestId",100)
         digest=hashlib.sha256(json.dumps(data,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
@@ -511,6 +529,10 @@ def dispatch(db,user,method,data):
                 db.execute("""INSERT INTO recon_periods(id,project,fileId,etag,location,observer,account,currency,start,end,opening,closing,missing)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(tid,*key_values,*amounts,missing))
                 result={"id":tid}
+        elif action in ("allocate","revoke-allocation","flow-gap-task"):
+            import fund_flows
+            _,verified,_=_book(db,pid,files)
+            result=fund_flows.write(db,user,actor,pid,data,files,verified)
         elif action in ("match","independent","undo","hold"):
             reason=_s(data,"reason",600)
             result=_decision(db,pid,data,_current_rows(db,pid,files),files)

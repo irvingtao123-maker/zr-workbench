@@ -13,6 +13,9 @@ COPY overlay/processing-message.ts overlay/folder-processing.tsx overlay/folder-
 COPY overlay/product-admin.tsx ./app/admin/page.tsx
 COPY overlay/managed-files.tsx overlay/space-sync.tsx overlay/product.css overlay/admin.css overlay/files.css overlay/cloud-evidence.tsx ./app/
 COPY overlay/followup-board.tsx overlay/followup.css overlay/my-project-tasks.tsx ./app/
+COPY overlay/case-*.js overlay/case-*.ts overlay/case-*.tsx overlay/case-*.css ./app/
+COPY overlay/workboard-* ./app/
+COPY overlay/project-follow.* ./app/
 COPY overlay/legal-register* ./app/
 COPY overlay/project-register.tsx overlay/register.css overlay/review-file.tsx overlay/asset-*.tsx overlay/asset-*.ts overlay/asset-*.css ./app/
 COPY overlay/asset-chart/ ./app/asset-chart/

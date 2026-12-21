@@ -1,0 +1,35 @@
+.ff-workspace{display:grid;gap:16px;min-width:0;color:#213541}
+.ff-verified{margin:16px 0;background:#fff;min-width:0;overflow-wrap:anywhere}
+.ff-verified>header h2{margin:0;font-size:17px}
+.ff-verified>.ff-workspace{margin-top:16px}
+.ff-verified>p,.ff-unassigned>p{color:#526973;font-size:14px;line-height:1.7}
+.ff-verified .ff-filters select{max-width:min(75vw,28rem)}
+.ff-heading,.ff-card>header,.ff-transaction>div,.ff-gap>div:first-child,.ff-pages,.ff-filters,.ff-actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.ff-heading,.ff-card>header,.ff-transaction>div,.ff-gap>div:first-child{justify-content:space-between}
+.ff-heading{padding:2px 1px}.ff-workspace h2,.ff-workspace h3,.ff-workspace h4,.ff-workspace dl,.ff-workspace dd{margin:0}
+.ff-heading h2{font-size:clamp(21px,2vw,28px);letter-spacing:-.03em}.ff-heading>div small{display:block;margin-top:4px}
+.ff-heading dl{display:flex;gap:clamp(16px,4vw,64px)}.ff-heading dt,.ff-workspace small,.ff-columns,.ff-filters label{font-size:13px;color:#526973}
+.ff-heading dd,.ff-amount{font-size:clamp(23px,2.4vw,32px);font-variant-numeric:tabular-nums;color:#16665d;line-height:1.35}
+.ff-filters{gap:10px 18px}.ff-filters label,.ff-form label{display:grid;gap:4px}
+.ff-filters select,.ff-filters input,.ff-form input,.ff-form select,.ff-form textarea{font:inherit;color:#233944;background:#fff;border:1px solid #b4c6c9;border-radius:5px;min-height:36px;padding:6px 10px;max-width:100%;min-width:0}
+.ff-layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(210px,1fr);gap:16px}
+.ff-card{border:1px solid #d3dfe0;border-radius:8px;background:#fff;padding:clamp(14px,1.6vw,24px);min-width:0}
+.ff-card>header{border-bottom:1px solid #dce5e5;padding-bottom:12px;margin-bottom:12px}.ff-card h3{font-size:18px}
+.ff-columns{display:flex;justify-content:space-between;gap:8px;margin:8px 4px}.ff-detail{overflow-wrap:anywhere}
+.ff-pair,.ff-transaction a{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.ff-amount{display:block;font-weight:600}
+.ff-workspace a,.ff-paths td button{color:#176b61;text-underline-offset:3px}.ff-gap-link{display:inline-block;margin-top:10px}
+.ff-paths table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;table-layout:fixed;font-size:14px}
+.ff-paths th{background:#f2f6f5;color:#4e676c;text-align:left;font-size:13px}.ff-paths td,.ff-paths th{padding:9px 8px;border-bottom:1px solid #dce5e5;overflow-wrap:anywhere}
+.ff-paths th:nth-child(1),.ff-paths th:nth-child(2){width:33%}.ff-paths th:last-child{width:13%}
+.ff-paths td button{background:none;border:0;font:inherit;text-align:left;padding:3px;cursor:pointer;overflow-wrap:anywhere}
+.ff-paths tr[data-selected=true]{background:#e6f1ef}.ff-paths tr[data-selected=true] td:first-child{box-shadow:inset 3px 0 #19776b}
+.ff-empty{min-height:160px;display:grid;place-content:center;justify-items:center;gap:12px;color:#4b666d}
+.ff-transaction,.ff-gap{padding:12px 0;border-bottom:1px solid #e5eceb;display:grid;gap:7px;overflow-wrap:anywhere}
+.ff-transaction:last-child,.ff-gap:last-child{border-bottom:0}.ff-transaction a,.ff-gap a{justify-self:start;font-size:14px}
+.ff-origin{padding:8px 12px;border-inline-start:2px solid #72a49a;background:#f3f7f6}.ff-origin summary{cursor:pointer;color:#195e52}
+.ff-origin ol{margin:8px 0 0;padding:0;list-style:none}.ff-origin li{display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px 18px;padding:7px 0}
+.ff-origin li+li{border-top:1px solid #d5dfdc}.ff-origin li>div{display:grid;gap:4px}.ff-origin li span{font-variant-numeric:tabular-nums}
+.ff-form{display:grid;gap:10px;max-width:580px;background:#f4f8f7;padding:14px;border-radius:5px}
+.ff-pages{margin-top:12px}.ff-form textarea{min-height:68px}.ff-notice{padding:10px;border-left:3px solid #59897e;background:#f2f7f5}
+.ff-workspace button:focus-visible,.ff-workspace a:focus-visible{outline:2px solid #176b61;outline-offset:2px}
+@media(max-width:760px){.ff-layout{grid-template-columns:minmax(0,1fr)}.ff-workspace:has(.ff-layout){display:flex;flex-direction:column}.ff-workspace:has(.ff-layout) .ff-layout{order:2}.ff-workspace:has(.ff-layout) .ff-paths{order:1}.ff-workspace:has(.ff-layout)>section:not(.ff-paths),.ff-workspace:has(.ff-layout)>details{order:3}.ff-heading{align-items:flex-start}.ff-heading dl{gap:16px}.ff-filters label{flex:1 1 120px}.ff-paths td,.ff-paths th{padding:7px 3px}.ff-paths th:nth-child(1),.ff-paths th:nth-child(2){width:30%}.ff-filters input{width:100%}.ff-detail .ff-pair{margin-top:6px}}

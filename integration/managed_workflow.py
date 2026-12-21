@@ -4,6 +4,7 @@ import time
 
 import business
 import managed_space
+import material_intake
 import space_sync
 
 
@@ -17,6 +18,8 @@ def project_cloud(db, project_id, personal_cloud):
     cloud = managed_space.service_cloud()
     if cloud.root_id != binding[1]:
         raise business.BusinessError(503, "项目资料根目录已变更，请联系管理员")
+    if material_intake.protected(db,project_id):
+        cloud.approved=material_intake.approved(db,project_id)
     return cloud
 
 
@@ -33,7 +36,12 @@ def tick_due(db, prepare, commit):
     rows = db.execute("""SELECT b.*, u.username, u.name AS ownerName FROM sync_bindings b
                          JOIN biz_users u ON b.ownerId=u.id WHERE b.id LIKE 'managed-%'
                          AND b.enabled=1 AND b.nextAt<=? AND b.leaseUntil<=?""", (now, now)).fetchall()
+    progressed=False
     for row in rows:
+        if material_intake.protected(db,row["projectId"]):
+            # 通用 DAV 同步不带复审凭据。受保护项目只从签发入口写入并建立版本索引。
+            continue
+        progressed=True
         try:
             cloud = project_cloud(db, row["projectId"], None)
             actor = {"id": row["ownerId"], "name": row["ownerName"], "username": row["username"]}
@@ -42,4 +50,4 @@ def tick_due(db, prepare, commit):
             with db:
                 db.execute("""UPDATE sync_bindings SET state='error',error='工作台云盘连接暂不可用',nextAt=?
                               WHERE id=? AND leaseUntil<=?""", (now + space_sync.RESCAN, row["id"], now))
-    return bool(rows)
+    return progressed

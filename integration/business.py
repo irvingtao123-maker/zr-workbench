@@ -458,6 +458,7 @@ def _entries(db, actor, method, data):
             raise BusinessError(400, "更新时需要记录编号")
         entry_id = uuid4().hex
     if "deleted" in data:
+        legal_register.guard_pending(db,pid,previous,actor)
         if data["deleted"] is not True or data.keys() - {"deleted", "version", "projectId", "id"}:
             raise BusinessError(400, "删除请求格式不正确")
         when = _now()
@@ -516,6 +517,12 @@ def _entries(db, actor, method, data):
     }
     for key, limit in (("notes", 24000), ("source", 3000), ("assignee", 300), ("fromParty", 300), ("toParty", 300)):
         cleaned[key] = _string(values.get(key, ""), key, limit)
+    legal = values.get("legalDetails", {})
+    if isinstance(legal,dict) and ((kind == "opinion" and (legal.get("caseDoc") or legal.get("caseEvent")))
+                                   or (kind == "review" and legal.get("reviewerId"))):
+        from case_redact import mask_aliases
+        for key in ("title","notes","source"):
+            cleaned[key] = mask_aliases(cleaned[key])
     details, decisions = legal_register.clean(db, pid, actor, kind, {**values, **cleaned}, previous)
     changed_fields = [FIELD_NAMES[key] for key in cleaned if previous and previous[key] != cleaned[key]]
     if previous and "legalDetails" in data and data["legalDetails"] != previous.get("legalDetails", {}):

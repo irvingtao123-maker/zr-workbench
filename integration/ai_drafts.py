@@ -276,13 +276,31 @@ def _client_entries(db, user, query):
         if actor["status"] != "active" or actor["role"] != "client":
             return []
         entries = business.dispatch(db,user,"entries","GET",query)["entries"]
-        return _visible_entries(db,actor,entries)
+        return _visible_entries(db,actor,_scope_entries(db,entries))
 
 
-def with_evidence(db, cloud, user, query, entries):
+def _scope_entries(db,entries,historical=False):
+    import case_catalog
+    scopes={}
+    for e in entries:
+        p=e["projectId"]
+        if p not in scopes:
+            files=case_catalog.scope_files(db,p)
+            scopes[p]=None if files is None else case_catalog.scope_entries(db,p,files)
+        current=scopes[p] is None or e["id"] in scopes[p]
+        if current!=historical:
+            yield e
+
+
+def with_evidence(db, cloud, user, query, entries,historical=False):
+    import case_catalog
     actor = business.session(db,user)
     if actor["status"] != "active":
         return []
+    if historical:
+        if actor["role"]!="admin" or not query.get("projectId"):
+            raise business.BusinessError(403,"仅项目管理员可查看历史登记")
+        return _visible_entries(db,actor,_scope_entries(db,entries,historical=True))
     if actor["role"] == "client":
         return _client_entries(db,user,query)
     projects = {p["id"] for p in business.visible_projects(db,user)}
@@ -292,7 +310,9 @@ def with_evidence(db, cloud, user, query, entries):
         return []
     marks = ",".join("?" for _ in projects)
     rows = db.execute(f"SELECT * FROM ai_drafts WHERE project IN ({marks}) ORDER BY created DESC,id", tuple(projects))
+    scopes={p:case_catalog.scope_files(db,p) for p in projects}
     eligible = (row for row in rows.fetchall() if row["kind"] in business.READ_TYPES[actor["role"]]
+                and (scopes[row["project"]] is None or row["file"] in scopes[row["project"]])
                 and row["kind"] == query.get("type", row["kind"]))
     bank_cache = {}
     visible = [_bank_projection(db, row, bank_cache) for row in _readable_rows(db, cloud, actor, eligible)]
@@ -309,7 +329,7 @@ def with_evidence(db, cloud, user, query, entries):
         if (row["project"] in projects and row["kind"] in allowed
                 and _source_allowed(db,actor,row)):
             groups.setdefault((row["project"],row["transferRef"] or row["id"],bool(row["transferRef"])), []).append(row)
-    result = _visible_entries(db,actor,(entry for entry in entries if entry["projectId"] in projects and entry["type"] in allowed))
+    result = _visible_entries(db,actor,_scope_entries(db,(entry for entry in entries if entry["projectId"] in projects and entry["type"] in allowed)))
     official = {entry["id"]:entry for entry in result}
     current_marks = ",".join("?" for _ in projects)
     reviewed = {r[0] for r in db.execute(f"""SELECT DISTINCT entityId FROM biz_audit
