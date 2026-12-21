@@ -23,6 +23,15 @@ def apply(c,p,d):
     paths=collections.defaultdict(list)
     for r in c.execute('select v.id,l.path,v.sha256 from zr.version v join zr.location l on v.id=l.file where v.project_id=%s and v.legacy_id is not null',(p,)):
         paths[r['sha256']].append((r['path'],r['id']))
+    delivered={(r['fid'],r['path'],r['sha256']):r['file'] for r in c.execute(
+        "select d.file,d.fid,d.path,v.sha256 from desk.delivery d join zr.version v on v.id=d.file "
+        "where d.project_id=%s and d.state='已同步'",(p,))}
+    import hashlib
+    for fid,path,h in delivered:
+        f=d['files'].get(fid)
+        if f and f['sha']==h and f.get('path')=='工作台回收站/'+hashlib.sha256(fid.encode()).hexdigest()+'.bin' and c.execute(
+            "select 1 from desk.removal where project_id=%s and path=%s",(p,path)).fetchone():
+            del d['files'][fid]
     stats=collections.Counter(total=len(d['files']),members=len(members),linked=0,hashed=0)
     changes=[]
     access=b['members']!=members
@@ -40,7 +49,7 @@ def apply(c,p,d):
             path=f.get('path',f['name'])
             if k!=f['id'] or not f['etag'] or not set(f['acl'])<=members.keys():raise ValueError('invalid manifest')
             ids=[i for a,i in paths[f['sha']] if path==a]
-            local=ids[0] if len(ids)==1 else None
+            local=ids[0] if len(ids)==1 else delivered.get((k,path,f['sha'])) if f['visibility']=='internal' else None
             stats['linked']+=int(local is not None)
             changed=not prev or (prev['etag'],prev['bytes'])!=(f['etag'],f['size']) or prev['state']!='正常'
             stats['hashed']+=int(changed)
@@ -101,6 +110,8 @@ def main(mode):
                 c.execute("insert into hub.binding(project_id,scope,members) values(%s,%s,'{}')",(PROJECT,Jsonb(d['scope'])))
                 print(apply(c,PROJECT,d))
                 c.execute('update hub.binding set healthy=false where project_id=%s',(PROJECT,))
+        # A stable two-pass inventory must not race our own publications.
+        c.execute("select pg_advisory_lock(6781296033)")
         print(cycle(c,PROJECT),flush=True)
 
 if __name__=='__main__':

@@ -5,15 +5,28 @@ const $=s=>document.querySelector(s), app=$('#app'), dialog=$('dialog');
 const esc=x=>String(x??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const roles={lawyer:'复核律师',guest:'共享访客',admin:'管理员',reader:'内部只读',operator:'经办人'};
 const labels={candidate:'候选',conflict:'冲突',confirmed:'已确认',rejected:'排除',reversed:'已撤销',failed:'失败',completed:'已完成',success:'已完成',cninfo:'巨潮资讯'};
+let revealTrials=false;
+let selectedProject='',catalog=null;
+function projectHeaders(){return selectedProject?{'X-Desk-Project':selectedProject}:{}}
+async function switchProject(id){
+ if(id===selectedProject)return;
+ const login=token;
+ resetView();token=login;selectedProject=id;
+ app.textContent='正在打开项目…';
+ try{await nav('home')}catch(e){
+   if(!token) return;
+   selectedProject='';user=null;await nav('home');say(e.message)
+ }
+}
 let token='', user, current='', generation=0, timer, setup=false;
 function say(text){
   const box=dialog.open?dialog.querySelector('.error'):$('#msg');
   box.textContent=displayTerm(text);clearTimeout(timer);timer=setTimeout(()=>box.textContent='',5000);
 }
 async function api(path,data,blob=false){
-  const start=token;
-  const res=await fetch('/api/'+path,{headers:{Authorization:'Bearer '+token,...(data instanceof FormData?{}:{'Content-Type':'application/json'})},method:data?'POST':'GET',body:data instanceof FormData?data:data?JSON.stringify(data):undefined,cache:'no-store',credentials:path==='opencloud/session'?'same-origin':'omit'});
-  if(start!==token) throw Error('会话已变化');
+  const start=token,scope=authEpoch;
+  const res=await fetch(deskPrefix+'/api/'+path,{headers:{...projectHeaders(),Authorization:'Bearer '+token,...(data instanceof FormData?{}:{'Content-Type':'application/json'})},method:data?'POST':'GET',body:data instanceof FormData?data:data?JSON.stringify(data):undefined,cache:'no-store',credentials:'same-origin'});
+  if(start!==token||scope!==authEpoch) throw Error('会话已变化');
   if(res.status===401&&token)signIn();
   if(!res.ok)throw Error((await res.json()).error);
   return blob?res:res.json();
@@ -22,10 +35,12 @@ const button=(text,action,cls='',id='')=>'<button type="button" class="'+cls+'" 
 const input=(name,label,type='text',props='required')=>'<label>'+label+'<input name="'+name+'" type="'+type+'" '+props+'></label>';
 const pass=input('password','新密码 · 至少 12 个字符','password','required minlength="12" maxlength="128" autocomplete="new-password"');
 const account=input('login','账号','text','required pattern="[a-z][a-z0-9_]{2,31}" autocomplete="username" placeholder="3 至 32 位小写字母、数字或下划线"');
-const entry=location.pathname;
+const deskPrefix=location.pathname.startsWith('/project-desk/')?'/project-desk':'';
+const entry=location.pathname.slice(deskPrefix.length);
 const adminEntry=entry==='/admin',passwordEntry=adminEntry||entry==='/local';
 let authEpoch=0;
 function resetView(){
+  selectedProject='';catalog=null;revealTrials=false;
   filters.clear();claimDrafts.clear();reviewRows=[];checkSearch='';checkFilter='全部';authEpoch++;clearTimeout(cloudTimer);clearTimeout(timer);$('#msg').textContent='';
   if(typeof clearPractice==='function')clearPractice();
   govData=null;govPage=0;govMode='申报';govQ='';centerSearch=centerState='';centerPage=0;centerMode='申报核对';centerData=null;
@@ -34,8 +49,8 @@ function resetView(){
 function signIn(first=false){
   resetView();
   if(!passwordEntry){
-    history.replaceState(null,'','/signed-out');
-    cloudNotice('已退出工作台','当前标签页已退出。云盘可能仍保持登录，共用电脑请同时退出云盘。','再次登录');
+    history.replaceState(null,'',deskPrefix+'/signed-out');
+    cloudNotice('已退出工作台','请重新登录。','再次登录');
     return;
   }
   setup=first&&adminEntry;
@@ -47,26 +62,52 @@ function signIn(first=false){
       (adminEntry?input('login','管理员账号','text','required value="admin" autocomplete="username"'):account)+input('password','密码','password','required autocomplete="current-password"'))+
     '<button class="primary">'+(setup?'启用管理员账号':'登录')+'</button>'+
     (adminEntry?button(setup?'返回登录':'首次使用 · 启用管理员','toggle','link'):'')+
-    '<div class="authLinks"><a href="/">使用云盘账号登录</a></div></form>';
+    '<div class="authLinks"><a href="'+deskPrefix+'/">使用云盘账号登录</a></div></form>';
 }
 function cloudNotice(title,message,retry='使用云盘账号登录'){
   document.title=title+' · 中融信托';
   app.innerHTML='<section class="login card" aria-live="polite"><small>中融信托　/　项目工作台</small><h1>'+esc(title)+'</h1><p>'+esc(displayTerm(message))+'</p>'+
     (retry?button(retry,'loginCloud','primary'):'')+
-    '<div class="authLinks"><a href="/admin">本地管理员登录</a></div></section>';
+    '<div class="authLinks"><a href="'+deskPrefix+'/admin">本地管理员登录</a></div></section>';
 }
 function releaseSession(){
   if(!token)return;
-  fetch('/api/logout',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:'{}',keepalive:true,credentials:'omit'}).catch(()=>{});
+  fetch(deskPrefix+'/api/logout',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:'{}',keepalive:true,credentials:'same-origin'}).catch(()=>{});
+}
+async function explicitLogout(){
+  const isCloud=user?.cloud===true;
+  if(isCloud)sessionStorage.setItem('zr-reauth','1');
+  try{
+    const result=await api('logout',{cloud:isCloud});
+    if(isCloud){
+      // The cloud web client has its own OIDC ID token when the cloud UI was opened.
+      const storageKey='oc_oAuth.user:'+location.origin+':web';
+      let hint;
+      try{hint=JSON.parse(localStorage.getItem(storageKey)||'null')?.id_token}catch(e){}
+      localStorage.removeItem(storageKey);
+      if(result.redirect){
+        const target=typeof hint==='string'&&hint.length<=16384&&/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(hint)
+          ?location.origin+'/signin/v1/identifier/_/endsession?'+new URLSearchParams({id_token_hint:hint,post_logout_redirect_uri:location.origin+'/'})
+          :result.redirect;
+        if(new URL(target,location.href).origin!==location.origin){resetView();location.replace(target);return}
+        signIn();cloudNotice('正在退出','正在结束云盘登录会话，请稍候。','');
+        const reply=await fetch(target,{credentials:'same-origin',redirect:'follow',cache:'no-store',signal:AbortSignal.timeout(10000)});
+        if(!reply.ok)throw Error('云盘注销未确认');
+        cloudNotice('已退出','工作台和云盘已退出，请重新登录。','再次登录');return
+      }
+      signIn();cloudNotice('已退出工作台','云盘注销尚未确认，请通过云盘账号菜单退出后再登录。','再次登录');return;
+    }
+    signIn();
+  }catch(e){signIn();if(isCloud)cloudNotice('已退出工作台','服务器注销未确认，请先退出云盘。','再次登录')}
 }
 async function enterCloud(){
   const stamp=++authEpoch;
   cloudNotice('正在登录工作台','登录后将自动返回工作台。','');
   try{
-    const res=await fetch('/api/opencloud/ready',{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(8000)});
+    const res=await fetch(deskPrefix+'/api/opencloud/ready',{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(8000)});
     const ready=res.ok&&(await res.json()).ready===true;
     if(stamp!==authEpoch)return;
-    if(ready){location.replace('/oidc/start?parallel=1');return}
+    if(ready){location.replace(deskPrefix+'/oidc/start?parallel=1'+(sessionStorage.getItem('zr-reauth')==='1'?'&reauth=1':''));return}
     cloudNotice('暂时无法登录','云盘授权或项目同步尚未就绪。请稍后重试，或联系管理员核对绑定。','重试');
   }catch(e){
     if(stamp===authEpoch)cloudNotice('工作台连接中断','请确认本机服务已启动，再重新连接。','重试');
@@ -108,6 +149,7 @@ const sections={
 };
 const sectionOf=key=>user.level==='guest'?'shares':Object.keys(sections).find(root=>sections[root].some(([id])=>id===key))||key;
 const canVisit=key=>{
+ if(user.independent&&key==='cloud')return false;
  if(user.level==='guest')return key==='shares';
  if(key==='accounts'||key==='shares')return user.level==='admin';
  if(['board','log','cloud','center','govern','filing','disposal','valuation','procedure','opinion','review'].includes(key))return canReadFile();

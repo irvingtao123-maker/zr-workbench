@@ -53,7 +53,7 @@ def install_center(app,one,rows,guard,field,audit,content):
         if review_only and not one("""select exists(select from desk.amount_review where project_id=%s)
                 or exists(select from desk.box_event where project_id=%s) as present""",(g.p,g.p))['present']:
             return dict(items=[],docs=[])
-        docs=rows("""select e.file,d.title,v.edition,e.state,e.category,e.issues,jsonb_array_length(e.fragments) parts,
+        docs=rows("""select e.file,d.title,v.edition,e.state,coalesce((select e.category||jsonb_build_object('code',case when f.decision->>'status'='classified' then f.decision->'code' end,'ai',null,'suggestions',f.decision->'candidates','source',f.decision->'reason') from desk.auto_filing f where f.file=e.file and f.sha=e.sha),e.category) category,e.issues,jsonb_array_length(e.fragments) parts,
         (select code from desk.category where file=e.file order by revision desc limit 1) manual,
         count(*) over(partition by v.sha256) copies
         from desk.current_extraction e join zr.version v on v.id=e.file join zr.document d on d.id=v.doc where """+ACTIVE+""" order by d.title""",(ENGINE,))
@@ -113,7 +113,7 @@ def install_center(app,one,rows,guard,field,audit,content):
     @app.get('/api/center/file/<uuid:k>')
     def extracted(k):
         guard('admin','operator','lawyer')
-        row=one("""select e.sha,e.issues,e.category,e.fragments->0 as "first",e.fragments->1 as "second",
+        row=one("""select e.sha,e.issues,coalesce((select e.category||jsonb_build_object('code',case when f.decision->>'status'='classified' then f.decision->'code' end,'ai',null,'suggestions',f.decision->'candidates','source',f.decision->'reason') from desk.auto_filing f where f.file=e.file and f.sha=e.sha),e.category) category,e.fragments->0 as "first",e.fragments->1 as "second",
           (select count(*) from desk.category where file=e.file) revision from desk.current_extraction e join zr.version v on v.id=e.file where e.file=%s and """+ACTIVE,(k,ENGINE))
         if not row:abort(409)
         scans=rows('select page,width,height from desk.pp_page where file=%s order by page',(k,))

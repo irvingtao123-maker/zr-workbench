@@ -255,7 +255,7 @@ async function govAction(a,id){
  if(h.links.length)body+='<h3>已核佐证 · 不计入金额</h3>'+h.links.map((k,i)=>button('佐证 '+(i+1),'govDetail','link',k)).join('');
  body+='<h3>金额出处</h3>'+table('kind 性质|raw 原值|unit 单位|locator 原文位置|title 文件|review_state 原复核|proposed 建议值',h.sources.map(x=>({...x,locator:h.locators[x.id]})),x=>button('定位金额','bizOpen','link',x.id)+button('原件','download','link',x.file));
  if(h.proofs.length)body+='<h3>关联证据</h3>'+table('role 环节|title 文件|edition 版次|locator 位置',h.proofs,p=>(p.role==='银行影像'?button('查看银行金额','bizBank','link',p.file):'')+button('原件','download','link',p.file));
- if(h.pp.length)body+='<h3>影像文字</h3>'+h.pp.map(p=>'<details><summary>'+esc(h.proofs.find(x=>x.file===p.file)?.title)+'</summary>'+p.boxes.filter(b=>/\d[\d,.]{3,}/.test(b.text)).map(b=>'<p>'+esc(b.text)+' · 框 '+[b.x,b.y,b.w,b.h].join(',')+'</p>').join('')+'</details>').join('');
+ if(h.pp.length)body+='<h3>影像文字</h3>'+h.pp.map(p=>'<details><summary>'+esc(h.proofs.find(x=>x.file===p.file)?.title)+'</summary>'+p.boxes.filter(b=>/3,?000,?000|2023/.test(b.text)).map(b=>'<p>'+esc(b.text)+' · 框 '+[b.x,b.y,b.w,b.h].join(',')+'</p>').join('')+'</details>').join('');
  if(h.history.length)body+='<h3>核对记录</h3>'+table('at 时间|actor 办理人|state 结果|choice 口径|reason 依据',h.history);
  const send=canEdit()&&Object.keys(h.choices).length>0&&['待核','退回','撤回','需重核'].includes(h.state),judge=user.level==='lawyer'&&h.state==='送审',undo=user.level==='lawyer'&&['通过','排除'].includes(h.state);
  if(send)body+='<input name="state" type="hidden" value="送审"><label>处理口径<select name="choice" required><option value="">请选择</option>'+Object.keys(h.choices).map(c=>'<option>'+esc(c)+'</option>').join('')+'</select></label>';
@@ -264,3 +264,4 @@ async function govAction(a,id){
  modal('证据与处理','govSave',body,id,send?'送交律师':judge||undo?'记录意见':'');
  Object.assign(dialog.querySelector('form').dataset,{rev:h.rev,stamp:h.stamp})
 }
+

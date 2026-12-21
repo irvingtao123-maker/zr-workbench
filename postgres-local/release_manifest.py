@@ -18,7 +18,7 @@ def inventory(root=ROOT):
         if path.resolve()!=path or not stat.S_ISREG(path.lstat().st_mode):
             raise RuntimeError('发布文件类型异常')
         out[item]=hashlib.sha256(path.read_bytes()).hexdigest()
-    return {'format':1,'schema':6001,'files':out}
+    return {'format':1,'schema':7002,'files':out}
 
 def ensure_release(root=ROOT):
     try:

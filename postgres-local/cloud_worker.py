@@ -1,4 +1,4 @@
-"""Resumable worker. No cloud originals persisted. SQL trigger owns enqueue and retirement."""
+"""Resumable worker. Only authorized internal filings persist. SQL trigger owns enqueue and retirement."""
 import time,sys,os
 import psycopg
 from psycopg.rows import dict_row
@@ -112,6 +112,18 @@ def run_one(c,reader=cloud_source.read,load_bills=read_bills,do_infer=semantic_w
             current(c,row)
             dupe=duplicate(c,row)
             s,doc=cloud_pipeline.parse(row,data,load_bills(c),excluded=is_excluded(c,row) or dupe)
+            import filing
+            def verify_filing():
+                reader(row,probe=True)
+                current(c,row)
+                if is_excluded(c,row):raise Retired()
+            decision=filing.classify(row['path'],doc['parts'],doc['pages'],
+                allow_model=c.info.dbname=='zr_workbench' and s['policy']!='本地处理' and s['recognized'],
+                verify=verify_filing)
+            s['filing']=decision
+            if decision['status']=='classified':
+                s.update(code=decision['code'],category=filing.model.CATEGORIES[decision['code']])
+                s['issues']=[x for x in s['issues'] if x!='文种需要人工确认']
             reuse(row,s,doc)
             if dupe:s['issues'].append('相同内容已在项目中登记，不能重复计入')
             reader(row,probe=True)
@@ -131,13 +143,15 @@ def run_one(c,reader=cloud_source.read,load_bills=read_bills,do_infer=semantic_w
     return True
 
 def loop(watch):
+    import auto_copy,delivery
     with psycopg.connect(user='zr_sync',autocommit=True,row_factory=dict_row) as c:
         if c.info.dbname!='zr_workbench':raise RuntimeError('not live')
         if not c.execute('select pg_try_advisory_lock(hashtextextended(%s,0)) locked',('cloud-input'+PROJECT,)).fetchone()['locked']:return
         # The session owns the only worker lock. No live predecessor can commit with these leases.
         c.execute("update hub.job set state='排队中',due=now(),lease=null where project_id=%s and state='处理中'",(PROJECT,))
         while True:
-            if not run_one(c):
+            sent=delivery.relocate_one(c) or delivery.process(c)
+            if not auto_copy.process(c) and not run_one(c) and not sent:
                 if not watch:return
                 time.sleep(5)
 if __name__=='__main__':

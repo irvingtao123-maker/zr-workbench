@@ -5,7 +5,7 @@ import psycopg
 from psycopg.rows import tuple_row
 
 ROOT = Path(__file__).resolve().parent
-MIGRATIONS = ((6001, 'cloud_archive.sql'),)
+MIGRATIONS = ((6001, 'cloud_archive.sql'), (6002, 'filing.sql'), (6003, 'delivery.sql'), (7001, 'lifecycle.sql'), (7002, 'move.sql'))
 LEDGER = """
 CREATE TABLE IF NOT EXISTS desk.schema_release (
  version integer PRIMARY KEY,
@@ -33,12 +33,64 @@ def structure(cur):
       union all select 'function',pg_get_functiondef(oid)||proowner::regrole::text from pg_proc
          where pronamespace='hub'::regnamespace and proname in ('archive_info','archive_record')
     ) t order by kind collate "C",descr collate "C" """)
-    return checksum(repr(cur.fetchall()))
+    base=repr(cur.fetchall())
+    cur.execute("select to_regclass('desk.auto_filing')")
+    if cur.fetchone()[0] is None:return checksum(base)
+    cur.execute("""select x from (
+      select pg_get_functiondef(oid)||proowner::regrole::text x from pg_proc
+       where pronamespace='hub'::regnamespace and proname in ('auto_candidate','auto_register')
+      union all select pg_get_constraintdef(oid) from pg_constraint where conrelid='desk.auto_filing'::regclass
+      union all select pg_get_triggerdef(oid)||tgenabled::text from pg_trigger where tgrelid='desk.auto_filing'::regclass and not tgisinternal
+      union all select row_to_json(p)::text from pg_policies p where schemaname='desk' and tablename='auto_filing'
+      union all select relrowsecurity::text||relowner::regrole::text from pg_class where oid='desk.auto_filing'::regclass
+      union all select concat_ws('|',attname,atttypid::regtype::text,attnotnull,attnum)
+       from pg_attribute where attrelid='desk.auto_filing'::regclass and attnum>0 and not attisdropped
+      ) t order by x collate "C" """)
+    # pg_dump expands the three-column equality into three AND predicates.
+    # Normalize just that equivalent spelling, retaining every other ACL detail.
+    plain='((v.id = auto_filing.file) AND (v.project_id = auto_filing.project_id) AND (v.sha256 = auto_filing.sha))'
+    flat=plain[1:-1]+' AND (v.legacy_id IS NULL)'
+    previous=checksum(base+repr([(x.replace(flat,plain+' AND (v.legacy_id IS NULL)'),) for x, in cur.fetchall()]))
+
+    cur.execute("select to_regclass('desk.delivery')")
+    if cur.fetchone()[0] is None:return previous
+    cur.execute("""select pg_get_functiondef(oid) from pg_proc where pronamespace='desk'::regnamespace
+       and proname in ('queue_delivery','delivery_work','delivery_result','retry_delivery')
+       union all select polname||pg_get_expr(polqual,polrelid) from pg_policy where polrelid='desk.delivery'::regclass
+       union all select pg_get_constraintdef(oid) from pg_constraint where conrelid='desk.delivery'::regclass
+       union all select attname||format_type(atttypid,atttypmod)||attnotnull::text from pg_attribute
+         where attrelid='desk.delivery'::regclass and attnum>0 and not attisdropped""")
+    prior=checksum(previous+repr(sorted(cur.fetchall())))
+    cur.execute("select to_regclass('desk.removal')")
+    if cur.fetchone()[0] is None:return prior
+    cur.execute("""select pg_get_functiondef(oid) from pg_proc where pronamespace='desk'::regnamespace
+        and proname in ('bin_ids','bin_action','open_pack','add_member')
+        union all select tablename||policyname||coalesce(qual,'') from pg_policies where
+         (schemaname='desk' and tablename in ('removal','member','unpack','page_run')) or policyname like 'active_%'
+        union all select relname||attname||format_type(atttypid,atttypmod) from pg_attribute join pg_class on attrelid=oid
+        where relnamespace='desk'::regnamespace and relname in ('removal','member','unpack','page_run') and attnum>0""")
+    last=checksum(prior+repr(sorted(cur.fetchall())))
+    cur.execute("select pg_get_functiondef(to_regprocedure('desk.move_work()'))")
+    move=cur.fetchone()[0]
+    return checksum(last+move) if move else last
 
 def verify_permissions(cur):
     cur.execute("""select has_table_privilege('zr_web','desk.schema_release','select')
       and not has_table_privilege('zr_web','desk.schema_release','insert,update,delete,truncate')
+      and has_table_privilege('zr_web','desk.auto_filing','select')
+      and not has_table_privilege('zr_web','desk.auto_filing','insert,update,delete,truncate')
+      and has_table_privilege('zr_extract','desk.auto_filing','insert')
+      and not has_function_privilege('zr_web','hub.auto_candidate()','execute')
+      and not has_function_privilege('zr_web','hub.auto_register(uuid,bigint,text,text,text,bytea)','execute')
+      and has_function_privilege('zr_sync','hub.auto_register(uuid,bigint,text,text,text,bytea)','execute')
       and not has_table_privilege('zr_web','desk.cloud_archive','select,insert,update,delete,truncate')
+      and (select relrowsecurity from pg_class where oid='desk.delivery'::regclass)
+      and not has_function_privilege('zr_web','desk.delivery_work()','execute')
+      and has_function_privilege('zr_sync','desk.delivery_work()','execute')
+      and not has_table_privilege('zr_web','desk.delivery','insert,update,delete,truncate')
+      and has_function_privilege('zr_web','desk.bin_action(jsonb,text,uuid)','execute')
+      and not has_function_privilege('zr_web','desk.add_member(uuid,text,text,bigint)','execute')
+      and not has_table_privilege('zr_web','desk.removal','insert,update,delete')
       and has_function_privilege('zr_web','hub.archive_info(uuid)','execute')
       and has_function_privilege('zr_web','hub.archive_record(uuid,bigint,uuid,text,uuid)','execute')""")
     if cur.fetchone() != (True,):
@@ -47,7 +99,7 @@ def verify_permissions(cur):
 def script(name):
     from deployment import migration
     raw=(ROOT/name).read_text()
-    return migration(raw) if name=='cloud_archive.sql' else raw
+    return migration(raw) if name in ('cloud_archive.sql','filing.sql') else raw
 
 def expected():
     return [(v,name,checksum(script(name))) for v,name in MIGRATIONS]

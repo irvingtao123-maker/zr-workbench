@@ -6,7 +6,7 @@ function renderList(key,h){
  }
  if(key==='claims')return renderLedger(h);
  if(key==='tasks')return renderTasks(h);
- if(key==='files')return renderFiles();
+ if(key==='files')return renderFiles(h.groups);
  const actions=button('刷新','nav','',key);
  const content=key==='accounts'?admin(h):'<section class="card">'+
    pageControls(key)+'<div id="results"></div></section>';
@@ -21,7 +21,12 @@ function renderList(key,h){
    search.oninput=()=>{page=0;list()};list();
  }
 }
+let navigationCount=0;
 async function nav(key,fromReview=false){
+ navigationCount++;
+ try{return await renderNavigation(key,fromReview)}finally{navigationCount--}
+}
+async function renderNavigation(key,fromReview=false){
   if(user&&!canVisit(key))throw Error('当前账号无权查看');
   if(current==='center'&&key!=='center')filters.delete('centerScope');
   if(current==='review'){clearTimeout(cloudTimer);reviewRows=[];$('main').textContent='正在加载…'}
@@ -40,9 +45,15 @@ async function nav(key,fromReview=false){
   if(!user){
     const valid=passwordEntry ? !h.user.cloud && (h.user.level==='admin')===adminEntry : h.user.cloud&&h.user.level==='operator';
     if(!valid)throw Error('当前账号与登录入口不匹配');
+    if(h.unified){catalog=await api('projects');if(!selectedProject&&catalog.primary)selectedProject=catalog.primary}
+    if(version!==generation)return;
     user=h.user;shell();
     if(user.level==='guest'){views.shares[2]='id 副本编号|expires 有效期至';return nav('shares')}
     views.shares[2]='title 来源|edition 版次|recipient 接收账号|expires 有效期至|status 状态'
+  }
+  if(selectedProject&&canReadFile()&&['home','claims','checks','trace','review'].includes(key)){
+    h.origin=await api('origins');if(key==='trace')h.origin.research=await api('investigation');
+    if(version!==generation)return;
   }
   const changed=key!==current;
   const viaReview=fromReview||(!changed&&!!$('.returnReview'));
@@ -69,6 +80,20 @@ async function nav(key,fromReview=false){
   else if(key==='trace')renderTrace(h);
   else if(key==='checks')renderChecks(h);
   else renderList(key,h);
+  if(h.origin?.rows.length&&key!=='claims'){
+    if(key==='checks'&&!h.lines.length)main.querySelector('p.empty')?.remove();
+    main.querySelector('.pageHead')?.insertAdjacentHTML('afterend',originBlock(key,h.origin));
+    bindOrigin()
+    if(key==="trace"&&h.origin.research)bindResearch(h.origin)
+  }
+  if(catalog&&['trace','checks','disposal','valuation','procedure','opinion','review','contracts','payments'].includes(key)&&canReadFile()){
+    const data=await api('incoming?view='+key);
+    if(version===generation&&data.items.length)main.querySelector('.pageHead')?.insertAdjacentHTML('afterend',supplementList(data.items))
+  }
+  if(selectedProject&&canReadFile()&&['checks','review','trace'].includes(key)){
+    const queue=await api('list/tasks?area='+key);
+    if(version===generation)routedTasks(queue,key)
+  }
   if(viaReview){
     const tools=main.querySelector('.pageHead .tools');
     if(tools)tools.insertAdjacentHTML('afterbegin',button('‹ 返回复核清单','nav','link returnReview','review'));
@@ -88,6 +113,7 @@ function monitorReviewAccess(h){
   clearTimeout(cloudTimer);
   if(!h.rows.some(r=>r.go==='cloudOpinion'))return;
   const stamp=generation;
+  if(user.independent)return;
   cloudTimer=setTimeout(async function checkAccess(){
     if(stamp!==generation||current!=='review')return;
     let rows;
@@ -102,6 +128,7 @@ function monitorReviewAccess(h){
 }
 async function getReviews(){
   const endpoints=['checks','procedure','trace','center','govern','cloud/pending'];
+  if(user.independent)endpoints.pop();
   if(user.level==='admin'||user.level==='lawyer')endpoints.push('releases');
   const rows=[],unavailable=[];
   const other=author=>!!author&&author!==user.login;

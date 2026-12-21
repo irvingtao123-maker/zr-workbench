@@ -121,7 +121,10 @@ function archiveTools(key){
  const files=key==='files', field=files?'category':'subject';
  const subjects={line:'申报行',lot:'取得批次',task:'任务',clause:'合同条款',position:'份额',payment:'付款',disclosure:'披露',tranche:'期类',holding:'持仓',contract:'合同',exception:'差异'};
  const available=new Map();
- for(const item of items)if(item[field])available.set(item[field],(available.get(item[field])||0)+1);
+ for(const item of items){
+   const value=files&&!item.archiveParent?'待归档':item[field];
+   if(value)available.set(value,(available.get(value)||0)+1);
+ }
  const groups=[...available].sort(([a],[b])=>a.localeCompare(b,'zh-CN'));
  const opts=groups.map(([name,n])=>'<option value="'+esc(name)+'">'+esc((files?name:(subjects[name]||name))+'（'+n+'）')+'</option>').join('');
  const tools=$(files?'#filterBody':'main .listTools');
@@ -178,7 +181,11 @@ function archiveTargetOptions(items,q){
 }
 
 // The two directory views share the same file identities and access checks.
+function cabinetItems(original){
+ return original?items.flatMap(r=>r.sources?.length?r.sources.map(s=>({...r,...s})):r):items;
+}
 function cabinetPath(r,original){
+ if(!original&&r.packet)return ['原始压缩包'];
  if(original)return r.folder?.length?r.folder:['未标明来源'];
  if(r.archiveParent)return [r.archiveParent,r.category];
  return ['待归档',r.state];
@@ -188,8 +195,8 @@ function setCabinet(path,original=filters.get('files')?.original||false){
  const previous=filters.get('files')||{};
  const prefs={...previous,path,original};
  filters.set('files',prefs);
- const children=new Map();
- for(const f of items){
+ const children=new Map(),entries=cabinetItems(original);
+ for(const f of entries){
    if(!inCabinet(f,path,original))continue;
    const name=cabinetPath(f,original)[path.length];
    if(name)children.set(name,(children.get(name)||0)+1);
@@ -203,16 +210,30 @@ function setCabinet(path,original=filters.get('files')?.original||false){
  };
  const rank=name=>name==='待归档'?-1:0;
  const order=[...children].sort(([a],[b])=>rank(a)-rank(b)||a.localeCompare(b,'zh-CN'));
- let html=folder([],'',items.length,!path.length?'chosen':'');
+ let html=folder([],'',entries.length,!path.length?'chosen':'');
+ if(!original && archiveGroups.length){
+   const entry=(p,cls='')=>folder(p,p[p.length-1],items.filter(f=>inCabinet(f,p,false)).length,
+     path.length===p.length&&path.every((s,i)=>s===p[i])?'chosen':cls);
+   html+=entry(['待归档']);
+   if(items.some(r=>r.packet))html+=entry(['原始压缩包']);
+   for(const g of archiveGroups){
+     html+=entry([g.name],path[0]===g.name?'ancestor':'');
+     if((path[0]||archiveGroups[0].name)===g.name){
+       for(const name of g.children)html+=entry([g.name,name],'child');
+     }
+   }
+ }else{
  if(path.length){
    html+=path.map((name,i)=>{
      const p=path.slice(0,i+1);
-     return folder(p,name,items.filter(f=>inCabinet(f,p,original)).length,i===path.length-1?'chosen':'ancestor')
+     return folder(p,name,entries.filter(f=>inCabinet(f,p,original)).length,i===path.length-1?'chosen':'ancestor')
    }).join('');
  }
  html+=order.map(([n,count])=>folder([...path,n],n,count,path.length?'child':'')).join('');
+ }
  const area=$('#folderTree');
  area.innerHTML=html;
+ if(!area.querySelector('.chosen'))return setCabinet([],original);
  area.querySelector('.chosen').setAttribute('aria-current','true');
  area.onclick=e=>{
    const b=e.target.closest('button[data-at]');if(!b)return;
@@ -226,10 +247,13 @@ function setCabinet(path,original=filters.get('files')?.original||false){
  $('#folderArchive').setAttribute('aria-pressed',String(!original));
  $('#folderOriginal')?.setAttribute('aria-pressed',String(original));
 }
-function renderFiles(){
+let archiveGroups=[];
+function renderFiles(groups){
+ archiveGroups=groups||[];
  const read=canReadFile(),last=filters.get('files')||{};
  const more='<details class="fileExtra"><summary id="fileMore">更多 <span aria-hidden="true">⌄</span></summary><div class="filePop">'+
     sections.files.slice(1).filter(([id])=>canVisit(id)).map(([id,name])=>button(name,'nav','link',id)).join('')+
+    (canEdit()?cabButton('批量移除','batch')+cabButton('回收站','trash'):'')+
     (read?button('搜索原文','bizFind','link')+button('新增处理进度','bizIntake','link'):'')+
     '<button type="button" class="link" id="fileReload">刷新目录</button></div></details>';
  const actions=(canEdit()?button('上传案卷','upload','primary'):'')+more;
@@ -260,16 +284,16 @@ function renderFiles(){
  $('#folderArchive').onclick=()=>switchFolder(false);
  if(read)$('#folderOriginal').onclick=()=>switchFolder(true);
  const original=!!(read&&last.original);
- setCabinet(last.path?.length&&items.some(r=>inCabinet(r,last.path,original))?last.path:[],original);
+ setCabinet(last.path?.length&&(!original||cabinetItems(true).some(r=>inCabinet(r,last.path,original)))?last.path:[],original);
  page=last.page||0;list();
 }
 function fileList(query,state){
  const {path,original}=filters.get('files');
  const group=$('#archiveGroup').value,use=$('#archiveUse').value,read=canReadFile();
- const rows=items.filter(r=>{
-   if(!inCabinet(r,path,original)||state&&r.state!==state||group&&r.category!==group)return false;
+ const rows=cabinetItems(original).filter(r=>{
+   if(!inCabinet(r,path,original)||state&&r.state!==state||group&&(r.archiveParent?r.category:'待归档')!==group)return false;
    if(use==='linked'&&!r.citations||use==='unlinked'&&r.citations||use==='noted'&&!r.notes)return false;
-   return !query||[r.title,r.ext,r.category,r.state,r.archiveParent,r.batch,...(r.folder||[]),...(read?r.tags||[]:[]),
+   return !query||[...(!original&&r.sources?r.sources.flatMap(s=>[s.title,...s.folder]):[]),r.title,r.ext,r.category,r.state,r.archiveParent,r.batch,...(r.folder||[]),...(read?r.tags||[]:[]),
        read&&r.pp_pages?r.pp_pages+' 页':'',read?r.ocr:''].some(v=>v&&includesValue(String(v),query))
  });
  const pages=Math.max(1,Math.ceil(rows.length/40));
@@ -277,6 +301,7 @@ function fileList(query,state){
  filters.set('files',{path,original,q:$('#search').value,page,state,archiveGroup:group,archiveUse:use});
  $('#archiveReset').hidden=!(query||state||group||use||path.length);
  $('#fileFilters').textContent=[state,group,use].some(Boolean)?'筛选 · '+[state,group,use].filter(Boolean).length:'筛选';
+ cabinetSelection=rows;
  $('#fileCount').textContent=rows.length+' 份';
  const line=r=>{
    const ext=r.ext||(r.title.match(/\.([a-z0-9]{1,5})$/i)?.[1]||'文件').toUpperCase();
@@ -285,12 +310,20 @@ function fileList(query,state){
    const pathHint=original?(r.folder||[]).join(' / '):'';
    const folder=r.archiveParent?r.category:r.state==='候选待核'?(r.category==='待归档'?'分类待核':'待核 · '+r.category):'待归档';
    if(original&&pathHint)meta.unshift(pathHint);
+   if(!original&&r.sources?.length>1)meta.push(r.sources.length+' 个来源');
+   if(r.sync)meta.push(r.sync==='包内原件'?r.sync:'云盘'+r.sync);
+   if(r.processing)meta.push(r.processing);
    if(read&&r.tags?.length)meta.push(r.tags.slice(0,3).map(t=>'#'+t).join(' ') + (r.tags.length>3?' …':''));
    return '<tr><td><div class="fileNameBox"><span class="fileIcon '+type+'">'+esc(ext)+'</span><div>'+
      button(r.title,'history','link filename',r.file)+(meta.length?'<small>'+esc(meta.join('　'))+'</small>':'')+
-     '</div></div></td><td class="filePlace">'+esc(folder)+'</td><td><div class="fileOps">'+
+     '</div></div></td><td class="filePlace">'+esc(r.packet?'压缩包 · 按内件归档':folder)+'</td><td><div class="fileOps">'+
+     (canEdit()&&['同名冲突','需处理','重试中'].includes(r.sync)?button('重试同步','retrySync','link',r.file):'')+
      (read?button('原件','download','link',r.file):'')+
+     (r.expand&&canEdit()?cabButton('解析压缩包','expand',r.file):'')+
+     (!r.packet&&!r.archiveParent&&canEdit()?button('确认目录','category','link',r.file):'')+
      '<details class="fileExtra fileRowMenu"><summary aria-label="文件操作">•••</summary><div class="filePop">'+
+     (canEdit()&&movableSources(r).length?cabButton('移到回收站','remove',r.file,r.source):'')+
+     (r.details?.length?cabButton('查看处理明细','detail',r.file):'')+
      (read?button('查看文字',r.pp_pages?'centerFile':'scan','link',r.file):'')+button('批注','notes','link',r.file)+
      button('版本与归档','history','link',r.file)+'</div></details></div></td></tr>';
  };
@@ -309,4 +342,58 @@ document.addEventListener('keydown',e=>{
  if(e.key!=='Escape')return;
  const m=document.querySelector('.fileExtra[open]');
  if(m){m.open=false;m.querySelector('summary').focus()}
+});
+
+let cabinetSelection=[];
+function cabButton(label,act,id='',source=''){
+ return '<button type="button" class="link" data-bin="'+act+'" data-file="'+esc(id)+'" data-source="'+esc(source)+'">'+esc(label)+'</button>';
+}
+function movableSources(r){
+ return (r.source?[r]:filters.get('files')?.original?[]:r.sources||[]).filter(s=>s.source).map(s=>({file:r.file,path:s.source}));
+}
+function showMoves(list,trash){
+ const check=(label,id)=>'<label style="display:flex;align-items:center;gap:.6rem;overflow-wrap:anywhere"><input style="width:auto" type="checkbox" '+id+'>'+label+'</label>';
+ const info=trash?'恢复会放回原目录。云盘同步失败时，确认原路径没有冲突后再重试。':'按所选来源移除，原件可恢复。压缩包内的独有文件会一起移除。已引用的资料受保护。多版本案卷需选择全部版本的来源。';
+ modal(trash?'回收站':'移到回收站','', '<p>'+info+'</p>'+(list.length?
+ check('全选 '+list.length+' 个来源','id="binAll"')+'<div style="max-height:45vh;overflow:auto">'+list.map((s,i)=>check(esc(s.path)+(trash?'　'+esc(s.status)+' · '+esc(s.removed.slice(0,10)):''),'data-pos="'+i+'"'+(!trash&&list.length===1?' checked':''))).join('')+'</div>'+
+ '<div class="row">'+(trash?cabButton('恢复所选','恢复')+cabButton('重试同步','重试')+(user.level==='admin'&&list.some(s=>s.eligible)?cabButton('封存满 30 天的所选项','封存'):''):cabButton('移到回收站','回收'))+'</div>':
+ (trash?'暂无回收记录':'当前目录没有可移除的上传来源。请在原始目录选择压缩包或上传件。')),'','');
+ if(!list.length)return;
+ const boxes=[...dialog.querySelectorAll('[data-pos]')];
+ $('#binAll').onchange=e=>boxes.forEach(b=>b.checked=e.target.checked);
+ dialog.querySelectorAll('[data-bin]').forEach(btn=>btn.onclick=async e=>{
+   e.stopPropagation();
+   const action=btn.dataset.bin;
+   const selected=boxes.filter(b=>b.checked).map(b=>list[Number(b.dataset.pos)]);
+   if(!selected.length)return say('请先选择来源');
+   if(selected.length>5000)return say('单次最多选择 5000 项，请分批操作');
+   if(action==='重试'&&selected.some(s=>s.status!=='需处理'))return say('只能重试标记为需处理的记录');
+   if(action==='封存'&&selected.some(s=>!s.eligible||s.status!=='已回收'))return say('仅可封存已回收满 30 天的记录');
+   if(!confirm('确认'+action+' '+selected.length+' 个来源？'+(action==='封存'?'封存后不能从回收站恢复，仍保留原件。':'')))return;
+   btn.disabled=true;
+   try{
+     await api('recycle',{action,items:selected.map(({file,path})=>({file,path}))});
+     dialog.close();await nav('files');say('已提交'+action+'，可在回收站核对同步结果');
+   }catch(err){say(err.message)}finally{btn.disabled=false}
+ });
+}
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('[data-bin]');
+ if(!b||current!=='files'||dialog.open)return;
+ const {bin,file,source}=b.dataset;
+ const row=items.find(r=>r.file===file);
+ try{
+   if(bin==='detail')return modal('处理明细','',row.details.map(d=>'<p>'+esc(d)+'</p>').join(''),'','');
+   if(!canEdit())return;
+   if(bin==='expand'){
+     if(!confirm('保留原包，展开并按包内文件识别归档？'))return;
+     await api('files/'+file+'/expand',{});await nav('files');say('已加入解析队列');return;
+   }
+   if(bin==='trash'){const result=await api('recycle');if(current==='files')showMoves(result.items,true);return}
+   if(bin==='remove'&&user.independent&&row?.edition>1){
+   const group=await api('files/'+file+'/sources');
+   return showMoves(group.items,false)
+ }
+ if(bin==='batch'||bin==='remove')showMoves(cabinetSelection.filter(r=>!file||r.file===file).flatMap(movableSources).filter(s=>!source||s.path===source),false);
+ }catch(err){say(err.message)}
 });

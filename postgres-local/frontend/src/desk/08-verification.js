@@ -25,7 +25,7 @@ function checkAmountHeader(h){
   const transfer=transferred.length&&transferred.every(r=>r.recalc!=null)?money(t.transfer_gap)+' 元':'待核';
   const totals=[
     ['表一合计',t.amount],['表二本金',t.principal],['表二利息',t.interest],['表二诉讼费',t.fee],
-    ['表二分项合计',t.components],['表一减表二',t.line_gap],['底稿重算利息',t.recalc]
+    ['表二分项合计',t.components],['表一减表二',t.line_gap],['底稿重算利息',t.recalc],['本金＋重算利息＋费用（待核）',t.calculated]
   ];
   return '<div class="checkHead"><div class="row"><div>说明书正文 <b>'+esc(money(t.declared))+'</b> 元　'+
     '<span class="checkGap '+(changed?'warn':'muted')+'">'+(changed?'正文减表一 '+esc(money(t.gap))+' 元':'与表一合计一致')+'</span></div>'+
@@ -52,6 +52,7 @@ function checkPrompt(r){
 }
 function renderChecks(h){
   ledger=h;
+  if(!h.lines.length){$('main').innerHTML=pageHead('checks')+'<p class="empty">尚无申报明细。上传申报说明书与计息底稿后自动核对。</p>';return}
   const checks={
     '有证据缺口':r=>r.missing.length,
     '期间差异':r=>r.flags.some(v=>v.includes('起息日')||v.includes('期间差异')),
@@ -169,8 +170,11 @@ async function pack(path,data){
 }
 async function checkAction(a,id){
   if(a==='inspect'||a==='claimRelated')return inspect(itemById(id));
-  if(a==='makePack')return modal('生成内部申报草稿',a,
-    '<p>当前 '+ledger.lines.length+' 笔，已通过 '+ledger.lines.filter(r=>r.state==='通过').length+' 笔，缺少关联证据 '+ledger.lines.filter(r=>r.missing.length).length+' 笔，尚未通过的差异事项 '+ledger.issues.filter(r=>r.state!=='通过').length+' 项。</p><p>打包当前说明书、逐笔核对工作簿、证据目录和数据快照。包含未完成事项和内部意见，不含原件，不会递交或外发。</p>',id,'生成并下载');
+  if(a==='makePack'){
+    const templates=await api('claim-templates');
+    return modal('生成内部申报草稿',a,
+    '<label>明细模板<select name="template"><option value="">使用卷内说明书</option>'+templates.items.map(t=>'<option value="'+esc(t.id)+'">'+esc(t.filename)+'</option>').join('')+'</select><small>可在项目资料上传名称带“模板”或“样表”的 Word 或 Excel（5 MiB 内）。按单表列顺序生成草稿，不复制签章或公式。</small></label>'+
+    '<p>当前 '+ledger.lines.length+' 笔，已通过 '+ledger.lines.filter(r=>r.state==='通过').length+' 笔，缺少关联证据 '+ledger.lines.filter(r=>r.missing.length).length+' 笔，尚未通过的差异事项 '+ledger.issues.filter(r=>r.state!=='通过').length+' 项。</p><p>打包当前说明书、逐笔核对工作簿、证据目录和数据快照。包含未完成事项和内部意见，不含原件，不会递交或外发。</p>',id,'生成并下载');}
   if(a==='packList'){
     const h=await api('packages');
     return modal('历史材料','',table('at 生成时间|actor 经办账号|digest 文件指纹',h.items,r=>button('下载','getPack','link',r.id)),id,'');
@@ -184,7 +188,7 @@ async function checkAction(a,id){
 }
 async function checkSave(a,id,d){
   if(a==='readScan'){await api('files/'+id+'/ocr',{page:Number(d.page)});await checkAction('scan',id);return}
-  if(a==='makePack'){await pack('packages',{stamp:ledger.stamp});dialog.close();return}
+  if(a==='makePack'){await pack('packages',{stamp:ledger.stamp,template:d.template||''});dialog.close();return}
   await api('checks/'+id,{...d,stamp:itemById(id).stamp,state:d.state||'送审'});
   const previous=itemById(id);
   claimDrafts.delete(id);

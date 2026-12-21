@@ -5,7 +5,7 @@ const activeTask=t=>!['已完成','预置待核'].includes(t.status);
 const mayHandle=t=>canEdit()&&(!t.assignee||t.assignee===user.login||user.level==='admin');
 function taskRow(t,today,n){
  const work=activeTask(t), late=work&&t.due&&t.due<today, now=work&&t.due===today;
- const source=canReadFile()?(t.seq?button('第 '+t.seq+' 笔','openClaim','link',t.seq):'')+
+ const source=canReadFile()?(t.merged||[]).map(x=>button(esc(x.title),'history','link',x.file)).join('')+(t.seq?button('第 '+t.seq+' 笔','openClaim','link',t.seq):'')+
    (t.originals||[]).filter(f=>f.file!==t.file).map(f=>button('原始引证 · 第 '+f.edition+' 版'+(f.superseded?' · 已换版':''),'history','link',f.file)).join('')+
    (t.file?button(t.superseded?'依据已换版':'依据 · 第 '+t.edition+' 版','history',t.superseded?'link warn':'link',t.file):'')+
    (t.origin?button('回查来源','bizOrigin','link',t.id):''):'';
@@ -44,7 +44,7 @@ async function logFollow(h,scope){
    '<label>补充说明<textarea rows="2" name="note" maxlength="2000" placeholder="可填写对方、凭证位置和下一步安排"></textarea></label>'+
    '<details class="taskRefs"><summary>关联原件（选填）</summary><input type="search" id="logSearch" aria-label="查找原件" placeholder="按文件名查找">'+
    '<div id="logPicked"></div><div id="logOptions"></div></details>'+
-   '<p class="muted">记录会显示在里程碑和项目日历中。正式递交、回执等仍需在对应事项登记。</p>');
+   '<p class="muted">记录会显示在里程碑和跟进记录中。正式递交、回执等仍需在对应事项登记。</p>');
  const form=dialog.querySelector('form'),{node,step}=form.elements,picked=new Map();
  node.value=scope.node||'';
  node.onchange=()=>{
@@ -106,127 +106,33 @@ function followRows(h){
  for(const t of h.items)if(t.due&&t.status!=='预置待核')add(t.due,t.node,t.status==='已完成'?'原任务期限':'任务期限',jump(t),{planned:true,done:t.status==='已完成'});
  return records;
 }
-function followCalendar(all,state,today){
- const month=state.month||today.slice(0,7);
- const [year,m]=month.split('-').map(Number);
- const days=new Date(year,m,0).getDate(),pad=(new Date(year,m-1,1).getDay()+6)%7;
- const shift=offset=>new Date(Date.UTC(year,m-1+offset,1)).toISOString().slice(0,7);
- const times=all.filter(r=>r.date.startsWith(month));
- const controls='<div class="followMonth"><button type="button" aria-label="上月" data-month="'+shift(-1)+'">‹</button><strong>'+year+' 年 '+m+' 月</strong><button type="button" aria-label="下月" data-month="'+shift(1)+'">›</button>'+
-    '<button type="button" class="link" data-date="'+today+'">今天</button><button type="button" class="link" data-month="'+month+'">整月</button></div>';
- const cells=Array.from({length:days},(_,i)=>{
-   const date=month+'-'+String(i+1).padStart(2,'0'),matches=times.filter(r=>r.date===date);
-   const due=matches.filter(r=>r.planned&&!r.done).length;
-   return '<button type="button" data-date="'+date+'" aria-label="'+date+' 共 '+matches.length+' 条，待办或会议 '+due+' 条" aria-pressed="'+(date===state.day)+'"'+(date===today?' aria-current="date"':'')+'>'+
-    (i+1)+(matches.length?'<span class="'+(due?'hasDue':'')+'">'+matches.length+'</span>':'')+'</button>';
- }).join('');
- return '<div>'+controls+'<div class="followGrid">'+'一二三四五六日'.split('').map(day=>'<small>'+day+'</small>').join('')+'<i></i>'.repeat(pad)+cells+'</div>'+
-    '<small class="muted">数字为当日条数，橙色含未结期限或会议。点日期筛选。</small></div>';
-}
-function followPanel(h,state,matched){
- const selected=h.milestones.find(n=>n.id===state.node);
- const tab=state.tab||'tasks',phase=selected?.phase||state.phase||'';
- const root=$('#followBar');
- const choice=(attr,id,label,on,extra='')=>'<button type="button" data-'+attr+'="'+esc(id)+'" aria-pressed="'+on+'" '+extra+'>'+esc(label)+'</button>';
- root.innerHTML='<div class="followTabs" role="group" aria-label="跟进视图">'+
-   [['tasks','待办事项'],['log','进展记录'],['calendar','项目日历']].map(([k,v])=>choice('ftab',k,v,tab===k)).join('')+
-   (canEdit()?'<button type="button" class="link" id="changePhase">调整阶段</button>':'')+'</div>'+
-   '<div class="followScope" role="group" aria-label="项目阶段">'+choice('fphase','','全部阶段',!phase)+
-   Object.entries(projectPhases).map(([k,name])=>choice('fphase',k,name,phase===k,h.project.phase===k?'aria-current="step"':'')).join('')+'</div>'+
-   (phase?'<div class="followScope sub" role="group" aria-label="里程碑">'+choice('fnode','','全部节点',!selected)+
-      h.milestones.filter(n=>n.phase===phase).map(n=>choice('fnode',n.id,n.name,n===selected)).join('')+
-      (selected?'<button class="link" type="button" id="followSteps">核查步骤</button>':'')+'</div>':'');
- const change=patch=>{
-   filters.set('tasks',{...filters.get('tasks'),task:'',entry:'',page:0,...patch});
-   renderTasks(h);
- };
- root.querySelectorAll('[data-ftab]').forEach(b=>b.onclick=()=>change({tab:b.dataset.ftab}));
- root.querySelectorAll('[data-fphase]').forEach(b=>b.onclick=()=>change({phase:b.dataset.fphase,node:'',q:'',range:''}));
- root.querySelectorAll('[data-fnode]').forEach(b=>b.onclick=()=>change({phase,node:b.dataset.fnode,q:'',range:''}));
- if($('#changePhase'))$('#changePhase').onclick=()=>progressForm(h.project);
- if($('#followSteps'))$('#followSteps').onclick=()=>showMilestone(selected,h);
- if($('#logFollow'))$('#logFollow').onclick=e=>busy(e.currentTarget,()=>logFollow(h,{node:selected?.id,phase}));
- if(tab==='tasks')return;
- const calendar=tab==='calendar',scope=$('#results');
- $('.taskList .listTools').remove();
- const all=followRows(h).filter(r=>matched(r.node,r.phase));
- const month=state.month||h.today.slice(0,7);
- const entries=all.filter(r=>calendar?(state.day?r.date===state.day:r.date.startsWith(month)):!r.planned&&(!state.entry||r.entry===state.entry))
-   .sort((a,b)=>calendar?a.date.localeCompare(b.date):b.date.localeCompare(a.date)||(b.logged||'').localeCompare(a.logged||''));
- const rows=entries.map(r=>{
-   const node=h.milestones.find(n=>n.id===r.node);
-   const title=node?(selected?esc(node.name):button(node.name,'followNode','link',node.id)):esc(projectPhases[r.phase]||'');
-   return '<article class="followItem"><div><time>'+esc(r.date||'日期待核')+'</time><small>'+esc(r.label)+'</small></div><div>'+title+'<div>'+r.content+'</div></div></article>';
- }).join('');
- scope.innerHTML=(calendar?followCalendar(all,state,h.today):'')+'<div class="followFeed">'+
-   (state.entry?'<button type="button" class="link" id="allLogs">‹ 查看本节点全部进展</button>':'')+
-   (rows||'<p class="empty">'+(calendar?'所选日期暂无安排或记录。':'暂无进展记录。')+'</p>')+'</div>';
- if($('#allLogs'))$('#allLogs').onclick=()=>change({});
- if(calendar){
-    scope.className='followCalendar';
-    scope.querySelectorAll('[data-month]').forEach(b=>b.onclick=()=>change({month:b.dataset.month,day:''}));
-    scope.querySelectorAll('[data-date]').forEach(b=>b.onclick=()=>change({month:b.dataset.date.slice(0,7),day:b.dataset.date===state.day?'':b.dataset.date}));
- }
-}
 function renderTasks(h){
- const scopes=['全部未结',...(canReadFile()?['我的待办','待分派']:[]),'已过期','近期到期',...(canReadFile()?['依据已换版']:[])];
- const states=['待办理','办理中','已完成','预置待核'];
- const last={...filters.get('tasks')};
- if(last.entry)last.node=h.milestones.find(n=>n.updates.some(e=>e.id===last.entry))?.id||'';
- if(last.node)last.phase=h.milestones.find(n=>n.id===last.node)?.phase||'';
- filters.set('tasks',last);
- const byNode=new Map(h.milestones.map(n=>[n.id,n]));
- const matches=(id,phase)=>last.node?id===last.node:!last.phase||(phase||byNode.get(id)?.phase)===last.phase;
- const actions=canEdit()?'<button type="button" id="logFollow" class="'+(last.tab==='log'?'primary':'')+'">登记进展</button>'+
-   button('新增任务','new',last.tab==='log'?'':'primary'):'';
- $('main').innerHTML=pageHead('tasks',actions)+'<section class="card taskList"><div id="followBar"></div><div class="row listTools">'+
-    '<input type="search" id="search" placeholder="搜索事项、结果'+(canReadFile()?'、经办人或 #笔次':'')+'" aria-label="搜索任务">'+
-    '<select id="taskRange" aria-label="任务范围或状态"><option value="">全部任务</option>'+
-    scopes.map(x=>'<option value="'+x+'">'+(x==='近期到期'?'7 天内到期':x)+'</option>').join('')+
-    '<optgroup label="按状态">'+states.map(x=>'<option>'+x+'</option>').join('')+'</optgroup></select>'+
-    '<button class="link" id="clearTasks" type="button">清除筛选</button></div><div id="results"></div></section>';
- followPanel(h,last,matches);
- if(last.tab&&last.tab!=='tasks')return;
- const q=$('#search'),scopeEl=$('#taskRange');
- q.value=last.q||'';scopeEl.value=last.range||'';
- let offset=last.page||0,onlyTask=last.task||'';
- // 未结任务先按期限排列，无期限的随后。已完成和预置事项保留登记顺序。
- const priority=t=>activeTask(t)?0:t.status==='已完成'?1:2;
- const ordered=h.items.slice().sort((a,b)=>priority(a)-priority(b)||
-   (activeTask(a)?(a.due||'9999-12-31').localeCompare(b.due||'9999-12-31'):0));
- function draw(){
-   const search=q.value.trim().normalize('NFKC').toLowerCase(),range=scopeEl.value;
-   const result=ordered.filter(t=>{
-     if(onlyTask)return t.id===onlyTask;
-     if(!matches(t.node))return false;
-     if(states.includes(range)&&t.status!==range)return false;
-     if(scopes.includes(range)&&range!=='依据已换版'&&!activeTask(t))return false;
-     if(range==='我的待办'&&t.assignee!==user.login||range==='待分派'&&t.assignee&&t.available||
-       range==='已过期'&&!(t.due&&t.due<h.today)||range==='近期到期'&&!(t.due&&t.due>=h.today&&Date.parse(t.due)-Date.parse(h.today)<7*86400000)||
-       range==='依据已换版'&&!t.superseded)return false;
-     const seq=/^(?:#0*(\d+)|第\s*0*(\d+)\s*笔)$/.exec(search);
-     if(seq)return canReadFile()&&String(t.seq)===(seq[1]||seq[2]);
-     const refs=canReadFile()?[t.assignee,taskOwner(t),t.reason,t.original_reason,t.document,t.product,t.kind]:[];
-     return [t.title,t.outcome,t.due,byNode.get(t.node)?.name,...refs].join(' ').normalize('NFKC').toLowerCase().includes(search);
-   });
-   offset=Math.max(0,Math.min(offset,Math.ceil(result.length/30)-1));
-   filters.set('tasks',{...last,q:q.value,range,page:offset,task:onlyTask});
-   $('#clearTasks').hidden=!(q.value||range||onlyTask);
-   const work=result.filter(activeTask),recorded=result.filter(t=>t.minutes!=null);
-   const pending=result.filter(t=>t.status==='预置待核').length;
-   $('#results').innerHTML='<p class="taskCounts" aria-live="polite">'+(onlyTask?'已定位任务　':'')+result.length+' 项　未结 '+work.length+' 项'+
-      (pending?'　预置待核 '+pending+' 项':'')+(recorded.length?'　已登记工时 '+recorded.reduce((sum,t)=>sum+t.minutes,0)+' 分钟':'')+'</p>'+
-      (result.length?'<table class="taskRows"><thead><tr><th>事项与结果</th><th>'+(canReadFile()?'经办人及期限':'期限')+'</th><th>进度</th>'+
-       (canReadFile()?'<th>操作</th>':'')+'</tr></thead><tbody>'+
-       result.slice(offset*30,offset*30+30).map(t=>taskRow(t,h.today,byNode.get(t.node))).join('')+'</tbody></table>':
-       '<p class="empty">'+(q.value||range?'没有符合条件的任务。':'尚未登记任务。')+'</p>')+
-      (result.length>30?'<div class="pager">'+(offset?'<button id="taskPrev">上一页</button>':'')+((offset+1)*30<result.length?'<button id="taskNext">下一页</button>':'')+'</div>':'');
-   if($('#taskPrev'))$('#taskPrev').onclick=()=>{offset--;draw()};
-   if($('#taskNext'))$('#taskNext').onclick=()=>{offset++;draw()};
- }
- q.oninput=scopeEl.onchange=()=>{onlyTask='';offset=0;draw()};
- $('#clearTasks').onclick=()=>{q.value=scopeEl.value='';q.oninput()};
- draw();
+ const scope=filters.get('tasks')||{},node=h.milestones.find(n=>n.id===scope.node);
+ const active=h.items.filter(activeTask).filter(t=>(!node||node.id===t.node)&&
+   (scope.range==='我的待办'?t.assignee===user.login:scope.range==='待分派'?!t.assignee||!t.available:scope.range==='已过期'?t.due&&t.due<h.today:true));
+ const log=followRows(h).filter(r=>!r.planned&&(!node||r.node===node.id)).sort((a,b)=>b.date.localeCompare(a.date));
+ const names=new Map(h.milestones.map(n=>[n.id,n.name]));
+ const section=(title,action,body,id)=>'<section class="card taskList" id="'+id+'"><div class="row"><h2>'+title+'</h2>'+action+'</div>'+body+'</section>';
+ const pending=active.sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')).map(t=>
+   '<article class="followItem"><div><strong>'+esc(t.due||'未定期限')+'</strong><small>'+esc(taskOwner(t))+'</small></div><div><b>'+esc(t.title)+'</b><small>'+esc([names.get(t.node),t.status].filter(Boolean).join(' · '))+'</small>'+
+   (t.feedback?'<div class="msNote">'+esc(t.feedback.join(' · '))+'</div>'+followFiles([...new Map(t.feedbackFiles.map(f=>[f.file,f])).values()]):'')+
+   (t.file?button('查看依据','history','link',t.file):'')+(mayHandle(t)?button('办理','edit','link',t.id):'')+button('历史','bizChanges','link',t.id)+'</div></article>').join('');
+ const notices=h.schedule.filter(x=>!node||node.records.some(r=>r.id===x.id)).map(x=>'<article class="followItem"><time>'+esc(x.due)+'</time>'+button(x.title,'openSchedule','link',x.id)+'</article>').join('');
+ const history=log.map(r=>'<article class="followItem"><div><time>'+esc(r.date)+'</time><small>'+esc(r.label)+'</small></div><div>'+r.content+'</div></article>').join('');
+ $('main').innerHTML=pageHead('tasks')+projectPath(h)+
+ section('当前待办 · '+active.length,(node||scope.range?button((node?.name||scope.range)+' × 显示全部','followNode','link',''):'')+(canEdit()?button('新增任务','new','primary'):''),'<div class="followFeed">'+(pending+notices||'<p class="empty">暂无待办</p>')+'</div>','currentWork')+
+ section('跟进记录',canEdit()?'<button id="logFollow" class="primary">登记进展</button>':'','<div class="followFeed">'+(history||'<p class="empty">暂无记录</p>')+'</div>','followHistory');
+ bindProjectPath(h);
+ if($('#logFollow'))$('#logFollow').onclick=e=>busy(e.currentTarget,()=>logFollow(h,{node:node?.id,phase:node?.phase}));
+ if(scope.tab==='log')$('#followHistory').scrollIntoView();
+}
+function routedTasks(h,key){
+ const pending=h.items.filter(activeTask);
+ if(!pending.length)return;
+ const name={trace:'付款异常',checks:'申报异常',review:'待确认事项'}[key];
+ const content=pending.map(t=>'<article><b>'+esc(t.title)+'</b> '+(t.merged||[]).map(f=>button(f.title,'history','link',f.file)).join('')+
+ (t.file?button('依据','history','link',t.file):'')+(mayHandle(t)?button('办理','routeWork','link',t.id):'')+'</article>').join('');
+ $('.pageHead')?.insertAdjacentHTML('afterend','<details class="taskRefs supplements" data-area="'+key+'"><summary>'+name+' · '+pending.length+' 项</summary>'+content+'</details>');
 }
 async function editWork(t,file,claimSeq,step=null){
  if(!canEdit()||(t&&!mayHandle(t)))throw Error('仅指定经办人或管理员可办理。');
@@ -324,3 +230,4 @@ async function editWork(t,file,claimSeq,step=null){
  loadFiles(selected);
  query.oninput=()=>loadFiles(files.value);
 }
+

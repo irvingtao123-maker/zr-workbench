@@ -14,7 +14,10 @@ def fragments(data,r,ocr,issues,live=False,scans=None):
     def lines(text,where,mode='正文'):
         for i,x in enumerate(text.splitlines(),1):
             if x.strip():yield [where+f' · 行{i}',x,mode]
-    if ext=='.pdf':
+    if ext in ('.html','.htm'):
+        from case_jobs import webpage
+        yield from lines(webpage(data),'网页正文')
+    elif ext=='.pdf':
         dest=BASE/'center-ocr'/(r['sha256']+'.json')
         if scans is None and dest.is_file():ocr.update({int(k):v for k,v in json.loads(dest.read_text()).items()})
         with pdf.PdfDocument(data) as doc:

@@ -10,14 +10,21 @@ from werkzeug.exceptions import HTTPException
 
 ORIGIN='https://localhost:19200'
 CLIENT='zr-local-pg'
-RETURN='http://127.0.0.1:19312/oidc/callback'
+RETURN=ORIGIN+'/project-desk/oidc/callback'
 CERT=__import__('deployment').CLOUD_HOME/'tls/localhost-leaf.crt'
 LOCK=threading.Lock()
 PENDING={}
 TICKETS={}
 ACTIVE={}
+BROWSERS={}
+LOGOUTS={}
 BROWSER='zr_local_pg_auth'
 TICKET='zr_local_pg_ticket'
+SSO_BROWSER='zr_pg_browser'
+REAUTH='zr_pg_reauth'
+WORKBENCH=RETURN.rsplit('/oidc/callback',1)[0]
+SECURE=RETURN.startswith('https://')
+PREFIX='/project-desk'
 
 def check(ok):
     if not ok:raise ValueError('invalid grant')
@@ -93,13 +100,13 @@ def exchange(code,verifier,nonce):
         uid=graph(access)
         ttl=int(min(8*3600,d['exp']-time.time(),int(data['expires_in'])))
         check(ttl>=15)
-        return uid,access,time.monotonic()+ttl
+        return uid,access,time.monotonic()+ttl,data['id_token']
     except Exception as e:
         raise AuthError(phase+' '+type(e).__name__) from None
 
 def prune():
     now=time.monotonic()
-    for pool in (PENDING,TICKETS,ACTIVE):
+    for pool in (PENDING,TICKETS,ACTIVE,BROWSERS,LOGOUTS):
         for k in [k for k,v in pool.items() if v[0]<=now]:pool.pop(k,None)
 def fresh(pool,seconds,*values):
     with LOCK:
@@ -114,12 +121,50 @@ def consume(pool,cookie):
         return pool.pop(request.cookies.get(cookie),None)
 def take_login(uid,one):
     return one("select * from hub.cloud_account(%s)",(uid,))
+def browser_id():
+    value=request.cookies.get(SSO_BROWSER,'')
+    return value if re.fullmatch('[A-Za-z0-9_-]{43}',value) else None
+
+def browser_start():
+    with LOCK:
+        prune()
+        key=browser_id()
+        if key not in BROWSERS:
+            if len(BROWSERS)>=128:abort(429)
+            key=secrets.token_urlsafe(32)
+        BROWSERS[key]=(time.monotonic()+8*3600,)
+        return key
+
+def invalidate_browser(key):
+    if not key:return
+    with LOCK:
+        BROWSERS.pop(key,None)
+        for pool in (PENDING,TICKETS,ACTIVE):
+            for item,entry in list(pool.items()):
+                if entry[-1]==key:pool.pop(item,None)
+
+def require_logout_browser(digest):
+    with LOCK:
+        entry=ACTIVE.get(digest)
+    if entry and entry[-1]!=browser_id():abort(401)
+
+def begin_logout(digest):
+    with LOCK:
+        entry=ACTIVE.get(digest)
+    if not entry or entry[-1]!=browser_id():return None
+    _,_,_,id_token,key=entry
+    invalidate_browser(key)
+    if not id_token:return None
+    ticket=fresh(LOGOUTS,60,id_token,key)
+    return WORKBENCH+'/oidc/logout?'+urlencode({'ticket':ticket})
+
 def require_current(one):
     with LOCK:
         prune()
         entry=ACTIVE.get(g.digest)
     if not entry:abort(401)
-    _,uid,access=entry
+    _,uid,access,_,key=entry
+    if key!=browser_id():abort(401)
     if take_login(uid,one)!=g.user:
         discard(g.digest)
         abort(401,'云盘授权已变化或同步暂停，请核对后重新登录')
@@ -127,21 +172,28 @@ def require_current(one):
     except Exception:
         discard(g.digest)
         abort(401,'云盘会话已失效，请重新登录')
+    with LOCK:
+        if ACTIVE.get(g.digest)!=entry or key not in BROWSERS:abort(401)
 def discard(digest):
     with LOCK:ACTIVE.pop(digest,None)
 def install(app,one,audit):
     @app.get('/oidc/start')
     def oc_start():
         if request.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):abort(403)
+        if request.host=='127.0.0.1:19312':
+            return redirect(WORKBENCH+'/',303)
         state,nonce,verifier=(secrets.token_urlsafe(32) for _ in range(3))
         # A public flow id only selects the HttpOnly cookie. Never transport the ticket in a URL.
         flow=secrets.token_hex(12) if request.args.get('parallel')=='1' else ''
         if flow:state=flow+'.'+state
-        key=fresh(PENDING,300,state,nonce,verifier)
+        browser=browser_start()
+        key=fresh(PENDING,300,state,nonce,verifier,browser)
         params=dict(response_type='code',client_id=CLIENT,redirect_uri=RETURN,scope='openid profile',
             state=state,nonce=nonce,code_challenge_method='S256',code_challenge=encode(hashlib.sha256(verifier.encode()).digest()))
+        if request.cookies.get(REAUTH)=='1' or request.args.get('reauth')=='1':params['prompt']='login'
         res=redirect(ORIGIN+'/signin/v1/identifier/_/authorize?'+urlencode(params),303)
-        res.set_cookie(BROWSER+flow,key,path='/oidc',httponly=True,samesite='Lax',max_age=300)
+        res.set_cookie(BROWSER+flow,key,path=PREFIX+'/oidc',httponly=True,secure=SECURE,samesite='Lax',max_age=300)
+        res.set_cookie(SSO_BROWSER,browser,path='/',httponly=True,secure=SECURE,samesite='Lax',max_age=8*3600)
         return res
     @app.get('/oidc/callback')
     def oc_callback():
@@ -151,17 +203,23 @@ def install(app,one,audit):
         ticket=None
         try:
             check(entry and 'error' not in request.args and len(request.args.getlist('state'))==1)
-            _,state,nonce,verifier=entry
+            _,state,nonce,verifier,browser=entry
+            check(browser_id()==browser)
             check(hmac.compare_digest(state,request.args['state']))
             check(request.args.getlist('iss') in ([],[ORIGIN]))
             code,=request.args.getlist('code')
             check(1<=len(code)<=8192)
-            ticket=fresh(TICKETS,35,*exchange(code,verifier,nonce))
+            grant=exchange(code,verifier,nonce)
+            with LOCK:
+                prune()
+                check(browser in BROWSERS and len(TICKETS)<128)
+                ticket=secrets.token_urlsafe(32)
+                TICKETS[ticket]=(time.monotonic()+35,*grant,browser)
         except AuthError as e:app.logger.warning('local OpenCloud verification: %s',str(e))
         except (ValueError,TypeError,KeyError):pass
-        res=redirect('/#cloud-login'+('.'+flow if flow else '') if ticket else '/#cloud-failed',303)
-        res.delete_cookie(BROWSER+flow,path='/oidc')
-        res.set_cookie(TICKET+flow,ticket or '',path='/api/opencloud/session',httponly=True,samesite='Strict',max_age=35 if ticket else 0)
+        res=redirect(PREFIX+'/#cloud-login'+('.'+flow if flow else '') if ticket else PREFIX+'/#cloud-failed',303)
+        res.delete_cookie(BROWSER+flow,path=PREFIX+'/oidc')
+        res.set_cookie(TICKET+flow,ticket or '',path=PREFIX+'/api/opencloud/session',httponly=True,secure=SECURE,samesite='Strict',max_age=35 if ticket else 0)
         return res
     @app.post('/api/opencloud/session')
     def oc_session():
@@ -169,7 +227,8 @@ def install(app,one,audit):
         if not isinstance(flow,str) or (flow and not re.fullmatch('[a-f0-9]{24}',flow)):abort(400)
         entry=consume(TICKETS,TICKET+flow)
         if not entry:abort(401,'云盘登录凭据无效或已使用')
-        _,uid,access,until=entry
+        _,uid,access,until,id_token,browser=entry
+        if browser_id()!=browser:abort(401)
         ttl=int(until-time.monotonic())
         if ttl<1:abort(401)
         g.user=take_login(uid,one)
@@ -184,8 +243,30 @@ def install(app,one,audit):
         audit('OpenCloud 登录')
         with LOCK:
             prune()
+            if browser not in BROWSERS:abort(401)
             if len(ACTIVE)>=128:abort(429)
-            ACTIVE[digest]=(until,uid,access)
+            ACTIVE[digest]=(until,uid,access,id_token,browser)
         res=jsonify(token=token)
-        res.delete_cookie(TICKET+flow,path='/api/opencloud/session')
+        res.delete_cookie(TICKET+flow,path=PREFIX+'/api/opencloud/session')
+        res.delete_cookie(REAUTH,path='/')
         return res
+
+    @app.get('/oidc/logout')
+    def oc_logout():
+        key=request.args.get('ticket','')
+        with LOCK:
+            prune()
+            entry=LOGOUTS.get(key)
+            if not entry or entry[-1]!=browser_id():abort(403)
+            LOGOUTS.pop(key,None)
+        res=redirect(ORIGIN+'/signin/v1/identifier/_/endsession?'+urlencode({'id_token_hint':entry[1],
+            'post_logout_redirect_uri':WORKBENCH+'/signed-out'}),303)
+        res.set_cookie(REAUTH,'1',path='/',httponly=True,secure=SECURE,samesite='Lax',max_age=8*3600)
+        return res
+
+    @app.get('/oidc/cloud-ended')
+    def oc_cloud_ended():
+        # Used by the same-origin reverse proxy before OpenCloud's native logout.
+        if request.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):abort(403)
+        invalidate_browser(browser_id())
+        return '',204

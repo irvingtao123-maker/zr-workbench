@@ -14,18 +14,25 @@ def install(app,db,one,get_host):
         g.req_id=secrets.token_hex(12)
         g.req_start=time.monotonic()
         host=get_host()
-        if request.host!=host or request.headers.get('Sec-Fetch-Site')=='cross-site' and request.path.startswith('/api/'):
+        if request.host not in (host,'localhost:19200') or request.headers.get('Sec-Fetch-Site')=='cross-site' and request.path.startswith('/api/'):
             abort(403)
         if not request.path.startswith('/api/'):return
         if request.method=='POST':
-            if request.headers.get('Origin')!='http://'+host:abort(403)
-            if request.path=='/api/upload':
+            origin=cloud_oidc.ORIGIN if request.host=='localhost:19200' else 'http://'+host
+            if request.headers.get('Origin')!=origin:abort(403)
+            if request.endpoint=='put_chunk':
+                if request.mimetype!='application/octet-stream':abort(400)
+                request.max_content_length=16*1024**2
+                g.body={}
+            elif request.path=='/api/upload':
                 if request.mimetype!='multipart/form-data':abort(400)
                 request.max_content_length=53*1024**2
                 request.max_form_parts=4
                 g.body={}
             else:
                 if not request.is_json:abort(403)
+                if request.endpoint=='begin_transfer':request.max_content_length=100000
+                if request.endpoint=='recycle':request.max_content_length=16*1024**2
                 if request.path.endswith('/share'):request.max_content_length=512000
                 g.body=request.get_json()
             if not isinstance(g.body,dict):abort(400)
@@ -46,6 +53,9 @@ def install(app,db,one,get_host):
         if not one('update desk.session set touched=now() where digest=%s returning login',(g.digest,)):abort(401)
         g.p=g.user['project_id']
         g.name=g.user['login']
+        if app.config.get('UNIFIED_LOCAL'):
+            import unified
+            unified.route(db,one)
         if g.user['level']=='guest' and request.endpoint not in {'home','logout','change_password','shares','read_share'}:abort(403)
 
     @app.after_request
@@ -54,7 +64,11 @@ def install(app,db,one,get_host):
             'Referrer-Policy':'no-referrer','Cross-Origin-Resource-Policy':'same-origin',
             'Content-Security-Policy':"default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
         if g.get('c') and (res.status_code<400 or g.get('failed_login')):
-            try:g.c.commit()
+            try:
+                if g.get('shadow'):
+                    g.c.execute("delete from desk.session where digest=%s",(g.shadow,))
+                    g.primary.commit()
+                g.c.commit()
             except psycopg.Error:
                 g.error_class='CommitFailed'
                 try:g.c.rollback()
@@ -71,9 +85,11 @@ def install(app,db,one,get_host):
         return res
     @app.teardown_request
     def close(_):
+        if g.get('primary'):g.primary.close()
         if g.get('c'):g.c.close()
     @app.errorhandler(Exception)
     def error(e):
+        if isinstance(e,HTTPException) and e.code==507:return jsonify(error=e.description),507
         code=e.code if isinstance(e,HTTPException) else 503
         if code==503:g.error_class=type(e).__name__
         msg={400:'请检查输入',401:'登录失效，请重新登录',403:'没有操作权限',404:'未找到记录',409:'记录已变更，请刷新再试',429:'尝试过多，请 5 分钟后再试'}

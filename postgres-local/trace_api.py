@@ -37,6 +37,8 @@ def install_trace(app,rows,one,guard,field,audit,content):
         return h
     @app.get('/api/trace')
     def view():
+        if not one('select 1 from zr.mapping where project_id=%s limit 1',(g.p,)):
+            return dict(scopeOnly=True,plan=dict(id=None,raw_label=''),legs=[],nodes=[],reports=[],extra=[])
         h=get()
         from trace_data import verify_sources,bank_boxes
         def read(k):

@@ -44,7 +44,20 @@ def process(c,r,mapping,cache):
     k=r['id'];sha=r['sha256']
     issues=[]
     cat=r['classification']
-    if r['space']=='上传库':
+    import case_store,case_jobs
+    if r['space']=='原件库':
+        with case_store.fetch(c.info.dbname,sha,r['size_bytes']) as stream:
+            ext=Path(r['filename']).suffix.lower()
+            if ext=='.pdf':data=Path(stream.name)
+            elif ext in ('.txt','.html','.htm'):
+                data=stream.read(16*1024**2)
+                if len(data)<r['size_bytes']:
+                    issues.append('超出文本解析上限，仅提取开头')
+                    if ext=='.txt':data=data.decode('utf-8-sig','ignore').encode()
+                if b'\x00' in data:raise ValueError('invalid text')
+            elif r['size_bytes']>50*1024**2:raise ValueError('请转换为 PDF 或拆分文档')
+            else:data=stream.read()
+    elif r['space']=='上传库':
         data=c.execute('select body from desk.content where file=%s',(k,)).fetchone()['body']
         if claims.sha(data)!=sha:raise ValueError('hash')
     else:
@@ -53,7 +66,8 @@ def process(c,r,mapping,cache):
     scans=None
     if not r['legacy_id']:
         import pp_intake
-        scans=pp_intake.infer(data,key[1])
+        cached=pp_intake.page_cache(sha,1) if c.info.dbname.startswith('zr_project_') and key[1] in ('.jpg','.jpeg','.png') else None
+        scans={1:cached} if cached else (case_jobs.scan(c,r,data) if key[1]=='.pdf' else pp_intake.infer(data,key[1]))
     if key not in cache:
         ocr={x['page']:x['text_content'] for x in c.execute('select page,text_content from desk.ocr_page where file=%s',(k,))}
         parts=[]
@@ -82,6 +96,24 @@ def process(c,r,mapping,cache):
                   ai=ai,model=MODEL if ai else None,source='申报模板' if k in mapping else '原卷分类' if cat.get('code') else '解析文本' if code else '待人工确认')
     from page_numbers import prepare
     parts,issues,held=prepare(parts,scans,issues)
+    if not r['legacy_id']:
+        import filing
+        if cat.get('rules')==1:
+            decision=cat  # Already validated at cloud intake. Do not bill twice.
+        else:
+            source=c.execute("""select path,member from (
+                 select path,false member,created from desk.delivery where file=%s
+                 union all select path,true,null from desk.member where file=%s
+                 ) a order by member,created,path limit 1""",(k,k)).fetchone()
+            decision=filing.classify(source['path'] if source else r['filename'],parts,scans,allow_model=c.info.dbname=='zr_workbench' and key[1] not in ('.html','.htm') and not (source and source['member']))
+            if (decision['status']!='classified' and cat.get('status')=='classified' and not filing.BLOCK.search(r['filename'])
+                    and not r['filename'].lower().endswith('.zip') and decision.get('code') in (None,cat['code']) and parts):
+                decision=cat
+            if key[1]=='.pdf' and case_jobs.sections(c,k,parts):
+                decision=dict(decision,code=None,status='unclassified',reason='含多种文书，请按页段核对')
+            c.execute('''insert into desk.auto_filing(project_id,file,sha,decision)
+              values(%s,%s,%s,%s) on conflict do nothing''',(PROJECT,k,sha,Jsonb(decision)))
+        category.update(code=decision.get('code'),suggestions=decision.get('candidates',[]),source=decision.get('reason'))
     state='待转换' if not parts else '部分解析' if any(s.startswith(('第','需人工','超出')) for s in issues) else '已解析'
     amounts=list(extract(parts,mapping.get(k,{}),held=held) if r['legacy_id']
                  else upload_amounts(parts,held))
@@ -105,30 +137,37 @@ def process(c,r,mapping,cache):
 
 def run(initial=False):
     with psycopg.connect(row_factory=dict_row,autocommit=True,user=None if initial else 'zr_extract') as c:
-        if not c.execute("select pg_try_advisory_lock(hashtext('center_local')) ok").fetchone()['ok']:return
-        rows=c.execute("""select v.*,l.filename,l.path,l.space from zr.version v join zr.location l on l.file=v.id
-            where v.project_id=%s and not exists(select from desk.extraction e where e.file=v.id and e.engine=%s)
-            and not exists(select from zr.version n where n.prior=v.id)
-            and (v.legacy_id is null or %s) order by v.sha256""",(PROJECT,ENGINE,initial)).fetchall()
-        if not initial:
-            from intake import process_queue
-            return process_queue(c,rows,process)
-        if not rows:return
-        mapping={}
-        if initial:
-            c.execute('set search_path=pg_catalog,zr')
-            mapping,totals=checks(c)
-            print(totals,flush=True)
-        cache={}
-        for i,r in enumerate(rows):
-            try:
-                with c.transaction():process(c,r,mapping,cache)
-            except Exception as e:
-                if initial:raise
-                print('待重试',type(e).__name__,flush=True)
-            if len(cache)>45:cache.clear()
-            if i%100==0:print('processed',i,flush=True)
-        print('processed',len(rows),flush=True)
+        return ingest(c,initial)
+
+def ingest(c,initial=False):
+    if not c.execute("select pg_try_advisory_lock(hashtext('center_local')) ok").fetchone()['ok']:return
+    if not initial:
+        from case_jobs import expand
+        expand(c)
+    rows=c.execute("""select v.*,l.filename,l.path,l.space from zr.version v join zr.location l on l.file=v.id
+        where v.project_id=%s and not exists(select from desk.extraction e where e.file=v.id and e.engine=%s)
+        and not exists(select from zr.version n where n.prior=v.id)
+        and (v.legacy_id is not null or lower(l.filename) not like '%%.zip') and (v.legacy_id is null or %s) order by v.sha256""",(PROJECT,ENGINE,initial)).fetchall()
+    if not initial:
+        from intake import process_queue
+        return process_queue(c,rows,process)
+    if not rows:return
+    mapping={}
+    if initial:
+        c.execute('set search_path=pg_catalog,zr')
+        mapping,totals=checks(c)
+        print(totals,flush=True)
+    cache={}
+    for i,r in enumerate(rows):
+        try:
+            with c.transaction():process(c,r,mapping,cache)
+        except Exception as e:
+            if initial:raise
+            print('待重试',type(e).__name__,flush=True)
+        if len(cache)>45:cache.clear()
+        if i%100==0:print('processed',i,flush=True)
+    print('processed',len(rows),flush=True)
+
 if __name__=='__main__':
     if 'initial' in sys.argv:run(True)
     else:

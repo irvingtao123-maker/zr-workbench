@@ -2,7 +2,7 @@ async function finishCloudLogin(){
   if(passwordEntry||entry==='/signed-out')return signIn();
   const hash=location.hash,match=/^#cloud-login(?:\.([a-f0-9]{24}))?$/.exec(hash);
   if(!hash.startsWith('#cloud-'))return enterCloud();
-  history.replaceState(null,'','/');
+  history.replaceState(null,'',deskPrefix+'/');
   if(!match)return cloudNotice('云盘授权未完成','登录已取消或授权已过期。请重新登录。');
   const stamp=++authEpoch;
   cloudNotice('正在核对项目权限','请稍候，工作台正在核对你的云盘身份和项目授权。','');
@@ -10,6 +10,7 @@ async function finishCloudLogin(){
     const result=await api('opencloud/session',match[1]?{flow:match[1]}:{});
     if(stamp!==authEpoch)return;
     token=result.token;last=Date.now();
+    sessionStorage.removeItem('zr-reauth');
     await nav('home');
   }catch(e){
     if(stamp!==authEpoch)return;

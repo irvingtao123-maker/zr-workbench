@@ -28,7 +28,9 @@ def project_groups(query,active=None,profiles=None):
     if active is None:active=query("""select k.fingerprint,k.source,k.data,a.file,a.engine,a.pos,a.offset_start,a.raw,a.amount,a.checks,v.sha256
         from desk.cross_link k join desk.current_amount a on a.id=k.source and a.project_id=k.project_id
         join zr.version v on v.id=a.file and v.project_id=k.project_id
-        where k.project_id=%s and k.version='terms-2' and not exists(select from zr.version where prior=v.id)
+        where not exists(select from desk.member m where m.file=v.id and v.legacy_id is null)
+        and not exists(select from zr.location l where l.file=v.id and v.legacy_id is null and l.filename ~* '[.]html?$')
+        and k.project_id=%s and k.version='terms-2' and not exists(select from zr.version where prior=v.id)
         order by k.fingerprint""",(PROJECT,))
     for a in active:
         fp=a['fingerprint'];d=a['data']

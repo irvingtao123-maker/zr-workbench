@@ -1,12 +1,20 @@
 function renderClaimLedger(h){
-  const rows=h.items,heading=pageHead('claims');
+  const rows=h.items,heading=pageHead('claims')+(rows.length&&h.origin?.rows.length?'<details><summary>对照原始合同与份额凭证</summary>'+originBlock('trace',h.origin)+'</details>':'')+(rows.length?supplementList(h.supplements):'');
+  if(!rows.length&&h.origin?.rows.length){
+    $('main').innerHTML=heading+'<div class="ledgerCard">'+originBlock('claims',h.origin)+'</div>';bindOrigin();return
+  }
+  if(!rows.length&&h.supplements?.length){
+    const body=h.supplements.map(x=>'<tr><td>'+button(esc(x.title),'history','link',x.file)+'</td><td>'+esc(x.kind)+'</td><td>'+esc(x.product||'待核')+(x.peer?button('核对'+x.peer.kind,'history','link',x.peer.file):'')+'</td><td>'+esc([x.summary,x.extra].filter(Boolean).join(' · ')||'待核')+'</td><td>'+esc(x.status)+'</td></tr>').join('');
+    $('main').innerHTML=heading+'<section class="card ledgerCard"><p>按上传资料自动登记，核对后再计入申报。</p><div class="scroll"><table><thead><tr><th>资料</th><th>类别</th><th>产品</th><th>金额</th><th>状态</th></tr></thead><tbody>'+body+'</tbody></table></div></section>';
+    return
+  }
   if(!rows.length){
     $('main').innerHTML=heading+'<section class="card ledgerCard"><p class="empty">尚未登记申报明细。</p></section>';
     return;
   }
   const keyOf=r=>r.product_id||'unknown', names=new Map(rows.map(r=>[keyOf(r),r.product||'待确认产品']));
   const perSheet=new Set(rows.map(r=>r.file)).size===1;
-  const matches={'有行差':r=>ledgerCents(r.line_delta)!==0n,'列有诉讼费':r=>r.fee!=null,'受让':r=>r.origin==='受让','可追踪资金':r=>r.traceable};
+  const matches={'有补件':r=>r.supplements?.length,'有行差':r=>ledgerCents(r.line_delta)!==0n,'列有诉讼费':r=>r.fee!=null,'受让':r=>r.origin==='受让','可追踪资金':r=>r.traceable};
   $('main').innerHTML=heading+'<section class="card ledgerCard">'+(perSheet?ledgerHeader(rows):
       '<p class="note">当前包含多份说明书，需分别核对各版明细。</p>')+
     '<div class="row listTools"><input type="search" id="search" placeholder="产品、金额或第几笔" aria-label="搜索申报明细">'+
@@ -46,7 +54,7 @@ function renderClaimLedger(h){
       return;
     }
     results.innerHTML=table(views.claims[2],rowsHere,r=>perSheet?
-      button('核对','openClaim','link',r.seq)+(r.traceable?button('追踪资金','traceJump','link',r.seq):''):
+      button(r.supplements?.length?'核对补件':'核对','openClaim','link',r.seq)+(r.traceable?button('追踪资金','traceJump','link',r.seq):''):
       r.file&&canReadFile()?button('原件','download','link',r.file):'');
     if(perSheet&&rowsHere.length===1&&canEdit()){
       const r=rowsHere[0];
@@ -62,3 +70,4 @@ function renderClaimLedger(h){
   filter.onchange=search.oninput=draw;
   draw();
 }
+

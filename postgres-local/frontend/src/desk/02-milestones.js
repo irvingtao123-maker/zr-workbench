@@ -1,3 +1,10 @@
+function supplementList(items){
+ if(!items?.length)return '';
+ return '<details class="taskRefs supplements"><summary>补充材料待核 · '+items.length+' 份（未计入申报）</summary>'+
+ items.map(x=>'<article>'+button(esc(x.title),'history','link',x.file)+' · 第 '+x.edition+' 版　'+esc(x.kind)+' · '+esc(x.status)+
+ (x.seq?button('第 '+x.seq+' 笔','openClaim','link',x.seq):'')+
+ '<small>'+esc([x.product,x.summary,x.extra].filter(Boolean).join(' · '))+'</small></article>').join('')+'</details>';
+}
 function nodeList(h,phase){
   return h.milestones.filter(n=>n.phase===phase).map(n=>
     '<button type="button" data-node="'+esc(n.id)+'"><strong>'+esc(n.name)+'</strong><small>'+
@@ -30,7 +37,8 @@ function progressBrief(h){
   const basis=hasNote?p.at?.slice(0,10):event?.reported;
   const source=hasNote?'进度登记':(event?.kind||'')+'记录'+(recent&&event.source?' · '+event.source:'');
   const text=hasNote?p.note:event?.kind==='沟通'?'据反馈，'+event.title.replace(/^经办沟通[：:]/,''):event?.title;
-  const proof=filingEvidence(h);
+  const auto=h.milestones.flatMap(n=>n.updates||[]).filter(x=>x.actor==='system_auto').sort(newestFollow);
+  const proof=[filingEvidence(h),auto.length?'资料反馈（待核） '+(auto[0].day||'日期待核')+' · '+auto.filter(x=>x.day===auto[0].day).map(x=>x.title).join('；'):''].filter(Boolean).join(' ');
   if(!text&&!proof)return '';
   return '<div class="msBrief">'+(text?'<div><span>'+esc([basis,source].filter(Boolean).join(' · '))+
     '</span><b>'+esc(text)+'</b></div>':'')+(proof?'<div class="msProof">'+esc(proof)+'</div>':'')+'</div>';
@@ -94,7 +102,7 @@ function showMilestone(n,h){
   }).join('');
   modal(n.name,'','<p class="muted">'+esc(projectPhases[n.phase])+' · '+esc(n.criterion)+'</p>'+
     '<div class="msLinks">'+(current!=='tasks'?button('项目跟进','followNode','primary',n.id)+button('进展记录','followLog','link',n.id):'')+targets+'</div>'+
-    followSummary(n)+events+records+loose+
+    supplementList(n.supplements)+followSummary(n)+events+records+loose+
     (n.sources?.length?'<details class="taskRefs"><summary>关联原件 · '+n.sources.length+' 份</summary>'+followFiles(n.sources)+'</details>':'')+
     (n.id==='claim-meeting'&&n.records?.some(r=>r.scheduled)?
      '<p class="msEvent">已登记有效会议通知。请核对参会授权和议程，按下方步骤建立跟进。</p>':'')+'<h3>核查步骤</h3>'+steps,'','');

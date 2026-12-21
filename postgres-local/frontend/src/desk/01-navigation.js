@@ -12,7 +12,7 @@ function displayTerm(value){
    .replace(/Vision 与 PP-OCRv6 局部复读同值/g,'两种方式识别的数字一致')
    .replace(/仅 Vision 读数或两次读数冲突/g,'只有一次识别结果或两次读数不一致')
    .replace(/局部复读与整页结果不一致/g,'局部与整页的识别结果不一致')
-   .replace(/\boc_[a-z0-9_]+\b/g,'项目经办人')
+   .replace(/oc_zhongrong/g,'项目经办人')
    .replace(/opencloud/gi,'云盘')
    .replace(/postgresql/gi,'工作台')
    .replace(/deepseek(?:[- ]?v?\d+(?:\.\d+)*)?(?:[- ]?(?:pro|chat|reasoner))?/gi,'自动分析')
@@ -53,11 +53,26 @@ function shell(){
      '<button type="button" data-action="nav" data-id="'+key+'"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-'+icon+'"/></svg>'+title+'</button>');
     return links.length?(name?'<small>'+name+'</small>':'')+links.join(''):'';
   }).join('');
-  app.innerHTML='<header><strong>中融信托<span>项目工作台</span></strong><span class="identity">'+
+  const chooser=catalog?'<select id="projectSelect" aria-label="切换项目">'+catalog.items.filter(x=>!x.trial||revealTrials||x.id===selectedProject).map(x=>'<option value="'+esc(x.id)+'"'+(x.trial&&x.id!==selectedProject?' data-trial="1"':'')+(x.id===selectedProject?' selected':'')+'>'+esc(x.title)+'</option>').join('')+(catalog.create?'<option value="new">＋ 新建项目</option>':'')+(catalog.items.some(x=>x.trial)?'<option value="trials">'+(revealTrials?'收起验收项目':'查看验收项目')+'</option>':'')+'</select>':'中融信托';
+  app.innerHTML='<header><strong>'+chooser+'<span>项目工作台</span></strong><span class="identity">'+
     (user.cloud?'':esc(displayTerm(user.login))+' · ')+roles[user.level]+'</span>'+
     (user.level==='admin'?button('账号与权限','nav','','accounts'):'')+
     (user.cloud?'':button('改密','password'))+button('退出','logout')+'</header>'+
     '<div id="work"><aside aria-label="项目导航">'+menu+'</aside><main></main></div>';
+  if(catalog)$('#projectSelect').onchange=e=>{
+    const id=e.target.value;e.target.value=selectedProject;
+    if(id==='trials'){
+      revealTrials=!revealTrials;
+      const picker=e.target;
+      picker.querySelectorAll('[data-trial]').forEach(x=>x.remove());
+      if(revealTrials)for(const x of catalog.items.filter(x=>x.trial&&x.id!==selectedProject)){
+        const opt=new Option(x.title,x.id);opt.dataset.trial='1';picker.add(opt,picker.options.length-1)
+      }
+      picker.lastElementChild.textContent=revealTrials?'收起验收项目':'查看验收项目';picker.focus();return;
+    }
+    if(id==='new')modal('新建项目','createProject',input('title','项目名称','text','required maxlength="80" autocomplete="off"'),'','创建并打开');
+    else switchProject(id).catch(e=>say(e.message))
+  };
 }
 function table(spec,items,actions){
   if(!items.length)return '<p class="muted">暂无记录</p>';
@@ -103,6 +118,7 @@ function nodeSummary(n){
   const active=tasks.filter(activeTask).length,verify=tasks.filter(t=>t.status==='预置待核').length;
   const waiting=records.filter(r=>r.state==='待律师复核').length;
   const redo=records.filter(r=>['退回','需重核'].includes(r.state)).length;
+  if(n.supplements?.length)links.push(n.supplements.length+' 份补件待核');
   if(redo)links.push(redo+' 项退回或需重核');
   if(waiting)links.push(waiting+' 项待复核');
   if(active)links.push(active+' 项未结');

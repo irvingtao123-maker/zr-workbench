@@ -30,6 +30,16 @@ def validate(name,data):
                 if len(z.infolist())>3000 or sum(i.file_size for i in z.infolist())>128*1024**2:abort(400,'压缩内容超过限额')
                 if any(i.flag_bits&1 or 'vbaproject.bin' in i.filename.lower() for i in z.infolist()):abort(400,'不支持加密包或宏')
         except zipfile.BadZipFile:abort(400,'文件格式与扩展名不符')
+    elif ext in ('.jpg','.jpeg','.png'):
+        from PIL import Image
+        try:
+            with Image.open(io.BytesIO(data),formats=['JPEG','PNG']) as img:
+                if img.width*img.height>64000000 or getattr(img,'n_frames',1)!=1:raise ValueError()
+                img.verify()
+            with Image.open(io.BytesIO(data),formats=['JPEG','PNG']) as img:img.load()
+        except (ValueError,Image.DecompressionBombError,OSError,SyntaxError):abort(400,'图片损坏、过大或格式不支持')
+    elif ext in ('.html','.htm'):
+        if b'\0' in data[:65536]:abort(400,'网页内容格式异常')
     elif ext=='.txt':
         try:data.decode('utf-8-sig')
         except UnicodeError:abort(400,'请使用 UTF-8 文本')
@@ -59,10 +69,10 @@ FILES="""select v.id file,v.doc,d.title,d.kind,d.batch,v.edition,v.size_bytes,
  (select upper(substring(min(l.filename) from '[.]([a-zA-Z0-9]{1,5})$')) from location l
   where (l.project_id,l.file)=(v.project_id,v.id) having count(*)=1) as ext,
  (select count(*) from desk.note n where n.file=v.id) notes,
- v.classification->>'status' state,v.classification->>'code' automatic,
+ coalesce(af.decision,v.classification)->>'status' state,coalesce(af.decision,v.classification)->>'code' automatic,
  (select code from desk.category where file=v.id order by revision desc limit 1) manual,
  (select count(*) from anchor a join citation c on c.anchor_id=a.id where a.file=v.id) citations
- from document d join version v on v.doc=d.id
+ from document d join version v on v.doc=d.id left join desk.auto_filing af on (af.file,af.sha)=(v.id,v.sha256)
  where not exists(select 1 from version newer where newer.prior=v.id)
  order by (v.legacy_id is null) desc,(select created_at from object where id=v.id) desc,d.title,v.id"""
 EVIDENCE="""select d.title,v.edition,o.id target_id,exists(select from version newer where newer.prior=v.id) superseded,a.locator,c.purpose,c.status,o.kind as subject,a.file,
@@ -84,6 +94,10 @@ def install(app,one,rows,guard,field,audit,verified_file,queries):
     def content(k):
         r=one("""select filename,path,sha256,size_bytes,space from location join version on version.id=location.file where file=%s""",(k,))
         if not r:abort(404)
+        if r['space']=='原件库':
+            from case_store import fetch
+            try:return r,fetch(g.c.info.dbname,r['sha256'],r['size_bytes'])
+            except (OSError,ValueError):abort(409,'原件校验失败，请核对备份')
         if r['space']=='上传库':
             item=one('select body from desk.content where file=%s',(k,))
             if not item or digest(item['body'])!=r['sha256'] or len(item['body'])!=r['size_bytes']:abort(409,'上传件校验失败')
@@ -99,13 +113,18 @@ def install(app,one,rows,guard,field,audit,verified_file,queries):
         guard('admin','operator')
         f=request.files.get('file')
         if not f or len(request.files.getlist('file'))!=1:abort(400)
+        if 'relative' in request.form:
+            if set(request.files)!={'file'} or set(request.form)-{'relative','prior'} or len(request.form.getlist('relative'))!=1:abort(400)
+            return bulk_accept(f,request.form['relative'],request.form.get('prior'))
         name=f.filename
         data=f.read(52428801)
         return register(name,data,request.form.get('prior'))
 
-    def register(name,data,prior,*,cloud=False):
-        validate(name,data)
-        sha=digest(data)
+    def register(name,data,prior,*,cloud=False,validated=False):
+        if not validated:validate(name,data)
+        from case_store import Original
+        external=isinstance(data,Original)
+        sha=data.sha if external else digest(data)
         one("select pg_advisory_xact_lock(hashtextextended(%s,0))",('claims'+str(g.p),))
         lock(sha)
         if one('select id from version where sha256=%s',(sha,)):abort(409,'内容已在本项目登记，请使用已有版本')
@@ -120,23 +139,31 @@ def install(app,one,rows,guard,field,audit,verified_file,queries):
             prior=None
             doc=add('document',title=name,kind=Path(name).suffix[1:].upper(),batch='云盘归档' if cloud else '工作台上传',access='内部')
             n=1
-        try:result=classify_document(name,data)
+        initial=external and len(data)<=1024**2 and name.lower().endswith('.txt')
+        if initial:
+            from case_store import fetch
+            with fetch(g.c.info.dbname,sha,len(data)) as f:sample=f.read()
+        try:result=classify_document(name,sample) if initial else {'status':'unclassified','reason':'待后台解析'} if external or name.lower().endswith(('.html','.htm','.zip')) else classify_document(name,data)
         except (ValueError,RuntimeError,zipfile.BadZipFile,KeyError,UnicodeError):result={'status':'unclassified','reason':'正文无法解析，请人工核对'}
         k=add('version',doc=doc,edition=n,prior=prior,sha256=sha,signed='未核',readable='上传件',size_bytes=len(data),classification=Jsonb(result))
-        add('location',file=k,space='上传库',path=str(k),filename=name)
-        g.c.execute('insert into desk.content(project_id,file,body) values(%s,%s,%s)',(g.p,k,data))
+        add('location',file=k,space='原件库' if external else '上传库',path=sha if external else str(k),filename=name)
+        if not external:g.c.execute('insert into desk.content(project_id,file,body) values(%s,%s,%s)',(g.p,k,data))
         if not cloud:audit('上传版本' if prior else '上传案卷',str(k))
         return dict(file=k,edition=n,classification=result)
 
+    from bulk import install as install_bulk
+    bulk_accept=install_bulk(app,one,guard,register,validate,audit)
+    import case_store
+    case_store.install(app,one,rows,guard,audit,bulk_accept,validate)
     from cloud_archive import install as install_cloud_archive
     install_cloud_archive(app,one,rows,guard,audit,register,content)
 
     @app.get('/api/files/<uuid:k>/history')
     def history(k):
-        versions=rows("""select v.id file,v.edition,v.sha256,v.prior,v.classification,l.filename,
+        versions=rows("""select v.id file,v.edition,v.sha256,v.prior,coalesce(af.decision,v.classification) classification,l.filename,
             to_char(o.created_at,'YYYY-MM-DD HH24:MI') created,
             (select count(*) from anchor a join citation c on a.id=c.anchor_id where a.file=v.id) citations
-            from version v join location l on l.file=v.id join object o on o.id=v.id
+            from version v join location l on l.file=v.id join object o on o.id=v.id left join desk.auto_filing af on (af.file,af.sha)=(v.id,v.sha256)
             where v.doc=(select doc from version where id=%s) order by v.edition desc""",(k,))
         if not versions:abort(404)
         return dict(versions=versions,names=NAMES,changes=rows("select code,revision,author,to_char(at,'YYYY-MM-DD HH24:MI') as at from desk.category where file=%s order by revision desc",(k,)),

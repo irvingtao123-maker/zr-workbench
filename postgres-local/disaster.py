@@ -273,8 +273,9 @@ class Repository:
             check_space(self.base, sum(missing.values()) + data['database']['size'] + 64*BLOCK)
             self.store(data['database'], dump)
         for item in data['originals']:
-            require(item['path'].split('/')[0] in ORIGINALS, 'outside_archive')
-            with source(archive_root(), item['path']) as f:
+            external=item['path']=='case-files/zr_workbench/'+item['sha']
+            require(external or item['path'].split('/')[0] in ORIGINALS, 'outside_archive')
+            with source((__import__('case_store').BASE) if external else archive_root(), item['path']) as f:
                 require(describe(f) == dict(sha=item['sha'], size=item['size']), 'original_changed')
                 self.store(item, f)
         for path in runtime(self.work):
@@ -311,6 +312,10 @@ class Repository:
             db_home.mkdir(mode=0o700)
             self.unpack(data['database'], dump)
             for item in data['originals'] + data['programs']:
+                if item['path']=='case-files/zr_workbench/'+item['sha']:
+                    target=stage/'state'/item['path']
+                    if not target.exists():self.unpack(item,target)
+                    continue
                 parts = item['path'].split('/')
                 require(parts[0] in (*ORIGINALS, 'postgres-local') and
                         all(p not in ('', '.', '..') for p in parts), 'unsafe_restore_path')

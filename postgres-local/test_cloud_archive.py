@@ -1,6 +1,7 @@
 """Integration cases for test_cloud_bridge.py. No live cloud, external model, or persistent writes."""
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+import cloud_oidc as oc
 from threading import Barrier
 from io import BytesIO
 from unittest.mock import patch
@@ -78,6 +79,39 @@ def exercise(c, sc, api, uid, manager, parallel, ephemeral, admin, operator, law
 
     assert not one("""select has_table_privilege('zr_web','desk.cloud_archive','select,insert,update,delete')
                     or has_table_privilege('zr_reader','desk.cloud_archive','select') unsafe""")['unsafe']
+    import auto_copy
+    from test_filing import cases
+    cases()
+    first='中融信托 民事起诉状 原告 被告 诉讼请求 甲'.encode()
+    second='中融信托 民事起诉状 原告 被告 诉讼请求 乙'.encode()
+    auto=add('自动归档',first)
+    complete()
+    row=sc.execute('select * from hub.auto_candidate()').fetchone()
+    assert row and row['decision']['code']=='0402'
+    c.execute("update hub.binding set healthy=false")
+    assert not auto_copy.process(sc,read)
+    c.execute("update hub.binding set healthy=true,checked=clock_timestamp()")
+    assert not auto_copy.process(sc,lambda *a,**kw:b'wrong')
+    auto_copy.retry.clear()
+    def revoked(*a,**kw):
+        if kw.get('probe'):c.execute("update hub.binding set epoch=epoch+1")
+        return read(*a,**kw)
+    assert not auto_copy.process(sc,revoked)
+    auto_copy.retry.clear()
+    assert auto_copy.process(sc,read) and not auto_copy.process(sc,read)
+    with patch('cloud_source.read',side_effect=read):first_id=api(auto,manager)['file']
+    assert api('files/'+first_id,manager)==first
+    auto=replace('自动归档',second)
+    complete()
+    assert auto_copy.process(sc,read)
+    with patch('cloud_source.read',side_effect=read):next_id=api(auto,manager)['file']
+    assert next_id!=first_id and api('files/'+next_id,manager)==second
+    assert api('files/'+next_id+'/history',manager)['versions'][0]['prior']==first_id
+    add('重复归档',second)
+    complete()
+    assert not auto_copy.process(sc,read)
+    c.execute("update hub.file set acl='{}',state='已移出' where fid in ('自动归档','重复归档')")
+    print('PASS automatic filing, stale permission, changed data, repeat, version chain and duplicate')
     before = baseline()
     counts = inventory()
     p = add('项目附页', original)
@@ -163,8 +197,12 @@ def exercise(c, sc, api, uid, manager, parallel, ephemeral, admin, operator, law
             return read(*args, **kwargs)
 
         def submit(token):
-            origin = 'http://' + service.host
-            response = service.app.test_client().post('/api/' + p, base_url=origin, json=body,
+            origin = oc.ORIGIN
+            client = service.app.test_client()
+            # A legitimate browser request carries both the bearer and its browser cookie.
+            browser = oc.ACTIVE[sha256(token.encode()).hexdigest()][-1]
+            client.set_cookie(oc.SSO_BROWSER, browser, domain='localhost')
+            response = client.post('/api/' + p, base_url=origin + oc.PREFIX, json=body,
                 headers={'Origin':origin, 'Authorization':'Bearer ' + token})
             assert response.status_code == 200, response.status_code
             return response.json

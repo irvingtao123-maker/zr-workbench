@@ -29,7 +29,7 @@ function traceInvestigation(h){
   }
   $('main').innerHTML=pageHead('trace',button('‹ 返回投向追踪','traceBack','link'))+
     '<div class="traceResearch">'+button('调查记录','nav','','runs')+button('跟进财产线索','followNode','link','property-evidence')+'</div>'+
-    '<section class="card"><div class="row"><h2>中融信托 · 主体线索</h2>'+(canReadFile()?button('查阅检索报告','traceSource','',h.leads[0].digest):'')+'</div><p class="note">本项目 · '+esc(h.leads[0].source_date)+' 历史报告。主体线索尚未证实归属具体产品，金额不计入计划。产品专项检索 '+h.runs.length+' 次，专项线索 '+h.findings.length+' 条。</p><div class="row listTools"><input id="leadSearch" type="search" aria-label="查找历史线索" placeholder="搜索主体、来源或待补资料"><label>筛选　<select id="pool"><option value="">全部</option><option>P1</option><option>P1 明细</option><option>P2</option><option>P3</option></select></label></div><div id="leads"></div></section>';
+    '<section class="card"><div class="row"><h2>中融信托 · 主体线索</h2>'+(canReadFile()?button('查阅检索报告','traceSource','',h.leads[0].digest):'')+'</div><p class="note">中融国际信托有限公司 · '+esc(h.leads[0].source_date)+' 历史报告。主体线索尚未证实归属具体产品，金额不计入计划。融睿专项检索 '+h.runs.length+' 次，专项线索 '+h.findings.length+' 条。</p><div class="row listTools"><input id="leadSearch" type="search" aria-label="查找历史线索" placeholder="搜索主体、来源或待补资料"><label>筛选　<select id="pool"><option value="">全部</option><option>P1</option><option>P1 明细</option><option>P2</option><option>P3</option></select></label></div><div id="leads"></div></section>';
   window.scrollTo(0,0);
   const priority=$('#pool'),search=$('#leadSearch'),previous=filters.get('trace');
   priority.value=previous?.priority||'';search.value=previous?.q||'';
@@ -89,7 +89,7 @@ async function traceAction(a,id){
   const h=traced;
   if(a==='traceSource'){
     const res=await api('trace/report/'+id,null,true),link=document.createElement('a');
-    link.href=URL.createObjectURL(await res.blob());link.download='历史调查.md';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),60000);return;
+    link.href=URL.createObjectURL(await res.blob());link.download='中融历史调查-20261112.md';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),60000);return;
   }
   if(a==='traceLeg'||a==='traceProof'){
     const l=h.legs.find(x=>x.seq===Number(id));

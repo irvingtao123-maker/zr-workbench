@@ -9,7 +9,7 @@ async function action(b){
     if(dialog.open)dialog.close();
     filters.set('tasks',a==='followEntry'?{tab:'log',entry:id}:{tab:a==='followLog'?'log':'tasks',node:id});
     await nav('tasks');
-    if(current==='tasks')window.scrollTo(0,0);
+    if(current==='tasks'&&a==='followNode')$('#currentWork')?.scrollIntoView();
     return;
   }
   if(['claimRelated','claimEvidence','traceJump','bizFollow','history'].includes(a)&&dialog.open){
@@ -32,7 +32,7 @@ async function action(b){
   if(archiveActions.includes(a))return archiveAction(a,id);
   if(a==='loginCloud')return enterCloud();
   if(a==='toggle')return signIn(!setup);
-  if(a==='logout'){try{await api('logout',{})}finally{signIn()}return}
+  if(a==='logout')return explicitLogout();
   if(a==='close')return dialog.close();
   if(a==='nav'){
     if(id==='trace'&&b.closest?.('aside'))filters.delete('traceView');
@@ -69,9 +69,17 @@ async function action(b){
   if(a==='reset')return modal('重置密码 · '+id,a,pass,id);
   if(['enable','disable'].includes(a))return modal(b.textContent+'账号',a,'<p>确认'+b.textContent+' '+esc(displayTerm(id))+'？</p>',id,'确认');
   if(a==='new'||a==='newFromFile')return editWork(null,a==='newFromFile'?id:'');
+  if(a==='routeWork'){
+    const key=current,stamp=generation;
+    const t=(await api('list/tasks?area='+key)).items.find(x=>x.id===id);
+    if(stamp!==generation)return;
+    if(!t)throw Error('事项已变化，请刷新');
+    return editWork(t)
+  }
   if(a==='edit'){
     const t=items.find(x=>x.id===id);if(!t)throw Error('任务已变化，请刷新后重试');
-    return editWork(t)
+    const record=b.closest('[data-origin] tr');
+    return editWork(t,record?.querySelector('[data-action=history]')?.dataset.id)
   }
   if(a==='notePage'){
     const box=b.closest('article').querySelector('.sourceRegion');
@@ -122,6 +130,15 @@ async function action(b){
     return;
   }
   if(a==='download'){
+    const item=items.find(r=>r.file===id);
+    if(item?.large&&window.showSaveFilePicker){
+      try{
+        const handle=await showSaveFilePicker({suggestedName:item.title});
+        const response=await api('files/'+id,null,true);
+        await response.body.pipeTo(await handle.createWritable());
+        return say('原件已保存');
+      }catch(e){if(e.name==='AbortError')return;throw Error('保存失败，请核对磁盘空间和文件权限')}
+    }
     const res=await api('files/'+id,null,true), link=document.createElement('a');
     link.href=URL.createObjectURL(await res.blob());
     const cd=res.headers.get('Content-Disposition')||'';
@@ -132,6 +149,10 @@ async function action(b){
 }
 async function submit(f){
   const {form:a,id,rev}=f.dataset,d=Object.fromEntries(new FormData(f));
+  if(a==='createProject'){
+    const result=await api('projects',{title:d.title});
+    await switchProject(result.id);return;
+  }
   if(a==='logFollow'){
     const record=await api('follow-activity',{...d,files:new FormData(f).getAll('files')});
     dialog.close();filters.set('tasks',{node:d.node,tab:'log',entry:record.id});
@@ -139,7 +160,7 @@ async function submit(f){
   }
   if(a==='updateProgress'){
     await api('project-progress',{...d,rev:Number(rev)});
-    dialog.close();await nav('home');say('项目进度已登记');return;
+    dialog.close();await nav(current);say('项目进度已登记');return;
   }
   if(a==='ocFeedback')return cloudSubmit(f,d);
   if(a.startsWith('biz'))return practiceSubmit(a,id,d,f);
@@ -167,14 +188,14 @@ async function submit(f){
     if(!d.node)delete d.node;
     await api('tasks',a==='new'?d:{...d,id,rev:Number(rev),minutes:d.minutes===''?null:Number(d.minutes)});
     if(a==='new')filters.set('tasks',{node:d.node||f.dataset.node||''});
-    if(current!=='tasks'){dialog.close();await nav('tasks');say('已保存');return}
+    if(current!=='tasks'){dialog.close();await nav(a==='edit'&&['checks','review','trace'].includes(current)?current:'tasks');say('已保存');return}
   }
   else if(a==='notes')await api('files/'+id+'/notes',d);
   else await api('accounts',{...d,login:id||d.login,action:a});
   dialog.close();dialog.innerHTML='';await nav(current);say('已保存');
 }
 async function busy(b,fn){
-  b.disabled=true;try{await fn()}catch(e){say(e.message)}finally{b.disabled=false}
+  b.disabled=true;try{await fn()}catch(e){if(b.isConnected||e.message!=='会话已变化')say(e.message)}finally{b.disabled=false}
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(b)busy(b,()=>action(b))});
 document.addEventListener('submit',e=>{e.preventDefault();busy(e.target.querySelector('button.primary'),()=>submit(e.target))});

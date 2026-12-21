@@ -83,7 +83,7 @@ check_scope() {
     wanted && $1=="trusted:" && $2==target {matches++}
     END {exit !(matches==1 && native==1 && origins==1 && n==1 && ok==1)}' target="$2" "$1"
 }
-if check_scope opencloud.yaml true; then echo unchanged;exit;fi
+if check_scope opencloud.yaml true || awk '/^  - id: / {wanted=($3=="zr-local-pg")} wanted && $1=="trusted:" && $2=="true" {sso=1} wanted && $2=="https://localhost:19200/project-desk/oidc/callback" {cb=1} END {exit !(sso && cb)}' opencloud.yaml; then echo unchanged;exit;fi
 check_scope opencloud.yaml false
 test ! -e .pre-zr-local-sso-20261219
 w=$(mktemp .pg-sso.XXXXXXXX)
@@ -97,10 +97,33 @@ mv "$w" opencloud.yaml
 sha256sum opencloud.yaml > .zr-local-pg-applied.sha256
 echo changed
 '''
+# Move the project desk callback to the same HTTPS origin, retaining the legacy
+# HTTP callback registration for older local releases during rollback.
+UNIFIED=CHECK+r'''
+umask 077
+verify opencloud.yaml
+has_client opencloud.yaml
+unified() {
+ awk '/^  - id: / {wanted=($3=="zr-local-pg")} wanted && $2=="https://localhost:19200/project-desk/oidc/callback" {cb++} wanted && $2=="https://localhost:19200/project-desk/signed-out" {logout++} END {exit !(cb==1 && logout==1)}' "$1"
+}
+if unified opencloud.yaml; then echo unchanged;exit;fi
+sha256sum -c .zr-local-pg-applied.sha256 >/dev/null
+test ! -e .pre-zr-unified-logout-20261221
+w=$(mktemp .pg-unified.XXXXXXXX)
+awk '/^  - id: / {wanted=($3=="zr-local-pg")}
+ wanted && $2=="http://127.0.0.1:19312/oidc/callback" {print;print "    - https://localhost:19200/project-desk/oidc/callback";cb++;next}
+ wanted && $1=="post_logout_redirect_uris:" && $2=="[]" {print "    post_logout_redirect_uris:";print "    - https://localhost:19200/project-desk/signed-out";logout++;next}
+ {print} END {exit !(cb==1 && logout==1)}' opencloud.yaml > "$w"
+verify "$w" && has_client "$w" && unified "$w"
+cp -p opencloud.yaml .pre-zr-unified-logout-20261221
+mv "$w" opencloud.yaml
+sha256sum opencloud.yaml > .zr-local-pg-applied.sha256
+echo changed
+'''
 ACTIVE=CHECK+r'''
 r=/var/lib/opencloud/idp/tmp/identifier-registration.yaml
 verify "$r" && has_client "$r" &&
- awk '/^ *- id: / {wanted=($3=="zr-local-pg")} wanted && $1=="application_type:" && $2=="native" {ok=1} wanted && $1=="trusted:" && $2=="true" {sso=1} END {exit !(ok && sso)}' "$r" && echo active
+ awk '/^ *- id: / {wanted=($3=="zr-local-pg")} wanted && $1=="application_type:" && $2=="native" {ok=1} wanted && $1=="trusted:" && $2=="true" {sso=1} wanted && $2=="https://localhost:19200/project-desk/oidc/callback" {cb=1} wanted && $2=="https://localhost:19200/project-desk/signed-out" {logout=1} END {exit !(ok && sso && cb && logout)}' "$r" && echo active
 '''
 def run(script):
     a=subprocess.run(D+['exec','-i',C,'sh','-s'],input=script,text=True,capture_output=True,timeout=20)
@@ -112,9 +135,14 @@ if __name__=='__main__':
         r=run(UPDATE)
         if r=='unchanged':r=run(NATIVE)
         if r not in ('changed','unchanged'):raise SystemExit('registration precondition failed')
-        enabled=run(SSO)
+        # On an already upgraded client the earlier one-callback scope check
+        # is intentionally skipped. UNIFIED checks the existing registration.
+        enabled=run(SSO) if run(ACTIVE)!='active' else 'unchanged'
         if enabled not in ('changed','unchanged'):raise SystemExit('local SSO precondition failed')
         if enabled=='changed':r='changed'
+        unified=run(UNIFIED)
+        if unified not in ('changed','unchanged'):raise SystemExit('unified callback precondition failed')
+        if unified=='changed':r='changed'
         print(r,flush=True)
         if r=='changed':subprocess.run(D+['restart','--time','15',C],check=True,timeout=90,stdout=subprocess.DEVNULL)
     for _ in range(60 if sys.argv[1]=='install' else 1):

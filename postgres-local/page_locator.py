@@ -99,7 +99,7 @@ def install(app,one,rows,guard,field,audit,content):
         if not m:abort(422,'请查看表格单元或段落')
         n=int(m[1] or m[2])
         meta,f=content(r['file'])
-        with f:data=f.read()
+        with f:data=Path(f.name) if meta['space']=='原件库' and meta['filename'].lower().endswith('.pdf') and isinstance(f.name,str) else f.read()
         page=one('select boxes from desk.pp_page where file=%s and page=%s and sha=%s',(r['file'],n,meta['sha256']))
         match=re.search(r'行(\d+)',loc) if mode=='正文' else None
         latest=one('select box,state from desk.box_event where candidate=%s order by rev desc limit 1',(k,))
@@ -131,7 +131,7 @@ def install(app,one,rows,guard,field,audit,content):
          where p.file=%s and p.page=%s and not exists(select from zr.version where prior=v.id)""",(idx,file,n))
         if not r or not r['box']:abort(404)
         meta,f=content(file)
-        with f:data=f.read()
+        with f:data=Path(f.name) if meta['space']=='原件库' and meta['filename'].lower().endswith('.pdf') and isinstance(f.name,str) else f.read()
         with PDF_LOCK:im=render(data,Path(meta['filename']).suffix.lower(),n)
         b=r['box'];x,y,w,h=[b[k] for k in ('x','y','w','h')]
         ImageDraw.Draw(im,'RGBA').rectangle((x-4,y-4,x+w+4,y+h+4),fill=(255,204,35,62),outline=(210,48,16,255),width=3)
@@ -182,7 +182,7 @@ def install(app,one,rows,guard,field,audit,content):
            where p.file=%s and p.page=%s and not exists(select from zr.version where prior=v.id)""",(file,n))
         if not r:abort(404)
         meta,f=content(file)
-        with f:data=f.read()
+        with f:data=Path(f.name) if meta['space']=='原件库' and meta['filename'].lower().endswith('.pdf') and isinstance(f.name,str) else f.read()
         with PDF_LOCK:im=render(data,Path(meta['filename']).suffix.lower(),n)
         out=io.BytesIO();im.save(out,'PNG');out.seek(0)
         audit('核对原始扫描页',str(file))

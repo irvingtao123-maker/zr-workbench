@@ -15,30 +15,62 @@ def canon(x):return json.dumps(x,sort_keys=True,default=str,ensure_ascii=False).
 def cents(x):return D(str(x)).quantize(D('.01'),rounding=ROUND_HALF_UP)
 def calc(principal,rate,start,end,base):
     return cents(principal*rate*(end-start).days/base)
+def product_key(label):
+    return re.sub(r'(?<!\d)0+(?=\d+号)', '',re.sub(r'[_\s]', '',label))
+
+def statement(xml,key):
+    # Locate the two roles by their headers. Ambiguous templates require review.
+    from copy import deepcopy
+    body=xml.find(WORD+'body')
+    tables=body.findall(WORD+'tbl')
+    def pick(headers):
+        hits=[t for t in tables if [word_text(c) for c in t.find(WORD+'tr').findall(WORD+'tc')][:len(headers)]==headers]
+        if len(hits)!=1:raise ValueError('说明书表头不唯一')
+        return hits[0]
+    first=pick(['信托产品名称','债权金额（元）'])
+    second=pick(['信托产品名称','本金（元）','利息（元）','利率','起算时点','诉讼费'])
+    ordered=deepcopy(xml)
+    target=ordered.find(WORD+'body')
+    for t in target.findall(WORD+'tbl'):target.remove(t)
+    target.extend([first,second])
+    doc=claim_summary(ordered,str(key))
+    word={w['sequence']:w for w in doc['items']}
+    for tr in second.findall(WORD+'tr')[1:]:
+        cols=[word_text(c) for c in tr.findall(WORD+'tc')]
+        w=word[int(cols[0].split('.')[0])]
+        if product_key(cols[0].split('.',1)[1])!=product_key(w['name']):raise ValueError('两表产品不一致')
+        w.update(rate=D(cols[3].strip('%'))/100,period=cols[4],feeRaw=cols[5])
+    return doc,word
+
+def ledger_sheet(book):
+    hits=[]
+    for sheet in book:
+        head=[c.value for c in sheet[1][:10]]
+        if len(head)==10 and head[:3]==['序号','产品名称','认购金额/元'] and head[4:7]==['年化收益率','起息日','合同到期'] and '利息' in str(head[9]):
+            hits.append(sheet)
+    if len(hits)!=1:raise ValueError('计息底稿缺失或不唯一')
+    return hits[0]
+
 def read_sources(content,lines,books):
     if len({l['file'] for l in lines})!=1:abort(409,'请选择唯一说明书版本')
     k=lines[0]['file']
     meta,f=content(k)
-    with f:xml=docx_xml(f)
-    doc=claim_summary(xml,str(k))
-    table=xml.find(WORD+'body').findall(WORD+'tbl')[1]
-    word={w['sequence']:w for w in doc['items']}
-    for tr in table.findall(WORD+'tr')[1:]:
-        cols=[word_text(c) for c in tr.findall(WORD+'tc')]
-        w=word[int(cols[0].split('.')[0])]
-        w.update(rate=D(cols[3].strip('%'))/100,period=cols[4],feeRaw=cols[5])
-    sheets={}
-    for k in sorted(books,key=str):
-        _,f=content(k)
-        with f:book=openpyxl.load_workbook(io.BytesIO(f.read()),data_only=True)
-        sheets[k]=book['SU']
+    try:
+        with f:doc,word=statement(docx_xml(f),k)
+        sheets={}
+        for k in sorted(books,key=str):
+            _,f=content(k)
+            with f:sheets[k]=ledger_sheet(openpyxl.load_workbook(io.BytesIO(f.read()),data_only=True))
+    except (ValueError,ArithmeticError,KeyError,IndexError,AttributeError):
+        abort(409,'表头或明细无法唯一匹配，请核对版本')
     return doc,word,sheets
 
-def evaluate(rows,content):
+def evaluate(rows,content,project=None):
     lines=rows("""select l.id,l.seq,l.label,l.origin,l.amount,l.principal,l.interest,l.fee,l.fee_raw,l.row1,l.row2,
         s.file,s.declared,s.id sheet_id from line l join sheet s on l.sheet_id=s.id order by l.seq""")
     if not lines:abort(409,'没有申报明细')
     refs=rows("""select c.*,d.title,exists(select from version where prior=c.file) newer from calculation c join version v on v.id=c.file join document d on d.id=v.doc order by c.file,c.id""")
+    refs=[r for r in refs if not r['newer']]
     doc,word,sheets=read_sources(content,lines,{r['file'] for r in refs})
     if len(word)!=len(lines):abort(409,'说明书与明细笔数不符')
     evidence=defaultdict(list)
@@ -68,6 +100,9 @@ def evaluate(rows,content):
         if issue['dst']==lines[0]['sheet_id']:
             issue['evidence'].append(dict(file=lines[0]['file'],title='申报金额说明书',locator='正文与表一',purpose='正文总额'))
         finish(issue)
+    if project:
+        import live_evidence
+        _,linked=live_evidence.project(rows,project,lines)
     for l in lines:
         i=l['seq'];w=word[i];k=l['id']
         start_doc,end_doc=[dt.date(*map(int,d.split('.'))) for d in w['period'].split('-')]
@@ -76,7 +111,7 @@ def evaluate(rows,content):
         l['alternative_gap']=l['alternative']-l['interest']
         checks=l['checks']=[]
         flags=l['flags']=[]
-        l['evidence']=evidence[k].copy()
+        l['evidence']=[e for e in evidence[k] if not (e['newer'] and e['purpose']=='计息来源')]
         l['lots']=[v for v in lots if v['claim_line']==k]
         relevant={k}
         if (w['name']!=l['label'] or D(w['principal'])!=l['principal'] or D(w['amount'])!=l['amount']
@@ -86,14 +121,14 @@ def evaluate(rows,content):
             if c['claim_line']!=k:continue
             relevant.add(c['id'])
             if c['newer']:flags.append('底稿有新版')
-            n=int(re.search(r'A(\d+)',c['cell'])[1])
+            n=int(re.search(r'(?:^|!)A(\d+)',c['cell'])[1])
             values=[x.value for x in sheets[c['file']][n]]
             seq,label,principal,_,rate,start,maturity,end,days,raw=values[:10]
             start,end=start.date(),end.date()
             rate=D(str(rate));principal=cents(principal)
             interest=calc(principal,rate,start,end,c['base'])
             if seq!=i:flags.append('底稿缺序号' if seq is None else '序号不一致')
-            if label!=re.sub('0+([1-9]号)',r'\1',l['label']):flags.append('产品名差异')
+            if product_key(label or '')!=product_key(l['label']):flags.append('产品名差异')
             if principal!=l['principal']:flags.append('本金差异')
             if (days,rate,start,end,seq,maturity.date())!=(c['days'],c['rate'],c['start'],c['cutoff'],c['source_seq'],c['maturity']):flags.append('入库参数差异')
             if days!=(end-start).days or interest!=cents(raw) or interest!=c['rounded']:flags.append('底稿计算差异')
@@ -128,13 +163,20 @@ def evaluate(rows,content):
         if '费用' in covered:l['fee_check']='已关联待核'
         l['missing']=[q for q in required if q not in covered]
         if not any(e['file']==l['file'] for e in evidence[k]):l['missing'].append('说明书')
-        if any(e['newer'] for e in l['evidence']):flags.append('引用有新版')
+        if any(e['newer'] and e['purpose']!='计息来源' for e in l['evidence']):flags.append('引用有新版')
         if any(x['mapping']=='candidate' for x in l['lots']):flags.append('申报与批次为候选关联')
         l['flags']=list(dict.fromkeys(flags))
         l['issue_states']=[(x['kind'],x['state'],x['rev']) for x in issues if x['dst'] in relevant]
+        if project:live_evidence.annotate(linked,[l])
         finish(l)
     totals={key:sum((r[key] or D('0')) for r in lines) for key in ('principal','interest','amount','fee','line_gap','alternative')}
     totals['recalc']=sum(l['recalc'] for l in lines) if all(l['recalc'] is not None for l in lines) else None
+    # Keep the derived figure separate from the original and from review stamps.
+    for l in lines:
+        usable=l['recalc'] is not None and not set(l['flags']).intersection({
+            '引用有新版','入库参数差异','本金差异','产品名差异','底稿计算差异','补充材料金额待核'})
+        l['calculated']=l['principal']+l['recalc']+(l['fee'] or 0) if usable else None
+    totals['calculated']=sum(l['calculated'] for l in lines) if all(l['calculated'] is not None for l in lines) else None
     totals['transfer_gap']=sum(r['recalc']-r['alternative'] for r in lines if r['origin']=='受让' and r['recalc'] is not None)
     totals.update(declared=lines[0]['declared'],gap=lines[0]['declared']-totals['amount'],components=totals['amount']-totals['line_gap'])
     return dict(lines=lines,issues=issues,totals=totals)
@@ -150,10 +192,12 @@ def ocr_values(text):
 def install_claims(app,one,rows,guard,field,audit,content):
     def lock():
         one("select pg_advisory_xact_lock(hashtextextended(%s,0))",('claims'+str(g.p),))
-    def compute():return snapshot(evaluate(rows,content))
+    def compute():return snapshot(evaluate(rows,content,g.p if g.user['level'] in ('admin','operator','lawyer') else None))
     @app.get('/api/checks')
     def checks():
         from trace_data import trace_index
+        if not one('select 1 from zr.line limit 1'):
+            return dict(lines=[],issues=[],totals={})
         data=compute()
         supported=trace_index(rows)
         # Navigation is outside the immutable claim snapshot used for review and export.
@@ -186,7 +230,7 @@ def install_claims(app,one,rows,guard,field,audit,content):
             details=last['details']
             if state=='通过' and (item.get('missing') or details['action']=='补证后再核'):abort(409,'存在缺件或需补证，请退回或保留意见')
         if state=='通过':
-            if any(f in item.get('flags',[]) for f in ['引用有新版','底稿有新版','底稿不一致','入库参数差异']) or any(e.get('newer') for e in item['evidence']):
+            if any(f in item.get('flags',[]) for f in ['引用有新版','底稿有新版','底稿不一致','入库参数差异','补充材料金额待核']) or any(e.get('newer') for e in item['evidence']):
                 abort(409,'存在版本或底稿冲突，请先核对')
             if any(status!='通过' for _,status,_ in item.get('issue_states',[])):abort(409,'请先处理关联差异')
             for file in {e['file'] for e in item['evidence']}|{lot['file'] for lot in item.get('lots',[])}:
@@ -195,6 +239,14 @@ def install_claims(app,one,rows,guard,field,audit,content):
         reason=field('reason',2000)
         g.c.execute("""insert into desk.claim_step(project_id,subject,rev,state,actor,reason,facts,details)
             values(%s,%s,%s,%s,%s,%s,%s,%s)""",(g.p,k,item['rev']+1,state,g.name,reason,item['facts'],Jsonb(details)))
+        if state=='通过' and re.fullmatch('zr_project_[a-f0-9]{12}',g.c.info.dbname):
+            current=compute()
+            if current['lines'] and all(x['state']=='通过' for x in current['lines']+current['issues']):
+                prev=one('select rev,phase,actor from desk.project_progress order by rev desc limit 1')
+                if prev and prev['phase']=='s3' and prev['actor']=='system_auto':
+                    g.c.execute("""insert into desk.project_progress(project_id,rev,phase,stage,note,actor)
+                      values(%s,%s,'s4','preparation','全部申报明细及差异已复核，待交付。尚未确认递交。',%s)
+                      on conflict do nothing""",(g.p,prev['rev']+1,g.name))
         audit('申报核对 '+state,str(k))
         return dict(ok=True)
 
@@ -212,12 +264,29 @@ def install_claims(app,one,rows,guard,field,audit,content):
             ext=Path(r['filename']).suffix.lower()
             if ext not in ('.pdf','.jpg','.png','.jpeg') or (ext!='.pdf' and page!=1):abort(400,'仅支持 PDF 页或单张图片')
             if one('select 1 from desk.ocr_page where file=%s and page=%s',(k,page)):return ocr_history(k)
-            text=recognize(f.read(),ext,[page]).get(page)
+            if r['size_bytes']>50*1024**2:
+                if ext!='.pdf' or not isinstance(f.name,str):abort(422,'请上传较小图片')
+                import pypdfium2 as pdf
+                from case_jobs import slice_pdf
+                from trace_data import PDF_LOCK
+                with PDF_LOCK,pdf.PdfDocument(Path(f.name)) as doc:
+                    if page>len(doc):abort(400)
+                    image=slice_pdf(doc,page-1,page)
+                text=recognize(image,ext,[1]).get(1)
+            else:text=recognize(f.read(),ext,[page]).get(page)
         if not text:abort(422,'未读到可靠文字，请核对页码、扫描质量或本机识别引擎')
         g.c.execute("""insert into desk.ocr_page(project_id,file,page,text_content,suggestion)
         values(%s,%s,%s,%s,%s) on conflict do nothing""",(g.p,k,page,text,ocr_values(text)))
         audit('本机 OCR 第%d页'%page,str(k))
         return ocr_history(k)
+
+    @app.get('/api/claim-templates')
+    def templates():
+        guard('admin','operator','lawyer')
+        return dict(items=rows('''select v.id,l.filename from zr.version v join zr.location l on l.file=v.id
+            where v.project_id=%s and v.size_bytes<=5242880 and (l.filename like '%%模板%%' or l.filename like '%%样表%%')
+            and lower(l.filename)~'[.](xlsx|docx)$' and not exists(select from zr.version n where n.prior=v.id)
+            order by l.filename,v.id''',(g.p,)))
 
     @app.get('/api/packages')
     def packages():
@@ -231,8 +300,30 @@ def install_claims(app,one,rows,guard,field,audit,content):
         lock()
         data=compute()
         if field('stamp')!=data['stamp']:abort(409)
+        if any(set(l['flags']) & {'引用有新版','底稿不一致','入库参数差异'} for l in data['lines']):
+            abort(409,'申报来源已换版或底稿不一致，请重新核对后生成')
         from claim_docs import build
-        body=build(data)
+        fmeta,fp=content(data['lines'][0]['file'])
+        with fp:template=fp.read()
+        try:body=build(data,template)
+        except (ValueError,IndexError,KeyError):abort(409,'说明书模板不适用，请核实表头')
+
+        if g.body.get('template'):
+            from form_export import export
+            tid=field('template')
+            choice=next((r for r in templates()['items'] if str(r['id'])==tid),None)
+            if not choice:abort(409,'模板已变更或不可访问')
+            meta,f=content(choice['id'])
+            ext=choice['filename'].lower().split('.')[-1]
+            with f:raw=f.read()
+            try:extra=export(raw,ext,data['lines'])
+            except ValueError as exc:abort(409,str(exc))
+            except Exception:abort(409,'无法读取模板，请检查表格格式')
+            out=io.BytesIO(body)
+            with zipfile.ZipFile(out,'a',compression=zipfile.ZIP_DEFLATED) as z:
+                z.writestr('05-按模板列生成-未递交.'+ext,extra)
+                z.writestr('模板来源.json',canon(dict(file=tid,sha256=meta['sha256'])))
+            body=out.getvalue()
         ident=one('insert into desk.package(project_id,actor,digest,source_digest,body) values(%s,%s,%s,%s,%s) returning id',
             (g.p,g.name,sha(body),data['stamp'],body))
         audit('生成申报草稿',str(ident['id']))
@@ -245,3 +336,4 @@ def install_claims(app,one,rows,guard,field,audit,content):
         if sha(row['body'])!=row['digest']:abort(409)
         audit('下载历史草稿',str(k))
         return send(row['body'])
+

@@ -87,15 +87,15 @@ function bankGraph(h){
      value:ledgerCents(l.paid),leg:l};
  });
  if(total(paths)!==ledgerCents(h.totals.paid))throw Error('去账合计不符，暂停绘图。');
- return {paths,cols:['申报对应的去账','凭证所列收款账户'],metric:'专项产品 · '+paths.length+' 笔去账 · '+exact(total(paths)),
+ return {paths,cols:['申报对应的去账','凭证所列收款账户'],metric:'融睿 1 号 · '+paths.length+' 笔去账 · '+exact(total(paths)),
    hint:'流带按去账金额绘制。'+(paths.every(p=>p.right==='matched')?'收款账号均相符，仍需核实专户入账和认购归属。':'部分收款账号待核。专户入账和认购归属需另行核实。')};
 }
 function reportGraph(r){
  if(!r)return {paths:[],empty:'暂无管理报告。'};
- const paths=r.holdings.map((x,i)=>({from:'专项产品',left:r.file,to:x.category,right:i,value:ledgerCents(x.amount),
+ const paths=r.holdings.map((x,i)=>({from:'融睿 1 号',left:r.file,to:x.category,right:i,value:ledgerCents(x.amount),
    report:r,holding:x,percent:x.percent+'%'}));
  if(total(paths)!==ledgerCents(r.total))throw Error('组合与报告总额不符，暂停绘图。');
- return {paths,cols:['计划整体','披露类别'],metric:'专项产品 · '+r.end+' · 运用总额 '+exact(total(paths)),
+ return {paths,cols:['计划整体','披露类别'],metric:'融睿 1 号 · '+r.end+' · 运用总额 '+exact(total(paths)),
    hint:'流带按当期报告的金额绘制。各期余额分开查看，不能分摊到个人。'};
 }
 function flowNodes(paths,isLeft){
@@ -264,7 +264,9 @@ function reportIndex(r){
 return function renderSankey(h,state){
  const root=$('#traceSankey'),read=canReadFile(),stamp=generation;
  const active=()=>root.isConnected&&generation===stamp;
+ if(h.scopeOnly&&!read){root.textContent='暂无已核实的管理报告';return}
  const primary=h.plan.id;
+ if(h.scopeOnly){state.product??='all';state.mode='scope'}
  // Only this tranche has a verified payment graph. An unrelated tranche must not inherit it.
  let products=[{key:primary,name:h.plan.raw_label,seqs:h.legs.map(l=>l.seq)}];
  state.product??=primary;
@@ -273,8 +275,8 @@ return function renderSankey(h,state){
  const tabs=read?'<nav class="traceViews" aria-label="投向追踪视图">'+
     '<button type="button" id="viewScope">合同投向</button><button type="button" id="viewFunds">去向核查</button></nav>':'';
  root.innerHTML='<div class="traceBar">'+tabs+'<div class="flowFields">'+
-   (read?'<label for="flowSelect">产品</label><select id="flowSelect"></select>':'<b>专项产品 · 管理报告</b>')+
-   button('调查线索','traceLeads')+'</div></div><div id="flowBody"></div>';
+   (read?'<label for="flowSelect">产品</label><select id="flowSelect"></select>':'<b>融睿 1 号 · 管理报告</b>')+
+   (h.scopeOnly?'':button('调查线索','traceLeads'))+'</div></div><div id="flowBody"></div>';
  const choice=$('#flowSelect'),body=$('#flowBody');
  let loading=read,loadError=false;
  let redraw=()=>{},prevWidth;
@@ -322,6 +324,7 @@ return function renderSankey(h,state){
      blank('暂时无法读取期类依据。','<button id="flowRetry" type="button">重新读取</button>');
      $('#flowRetry').onclick=loadProducts;return;
    }
+   if(!scope&&h.scopeOnly){blank('尚无已核实的付款与持仓关联，请先核对候选凭证。');return}
    if(!scope&&!all&&state.product!==primary){
      const name=product?.name||'此期类';
      blank(name+' 暂无已关联的付款凭证或管理报告。',button('查找卷内材料','traceFiles','',name.replace(/0+(\d+号).*$/,'$1').replace(/(号).+$/,'$1').replace(/[A-Z]\d*类?$/,''))+button('跟进资金去向','followNode','link','M22')+

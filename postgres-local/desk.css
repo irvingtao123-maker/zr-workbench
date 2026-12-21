@@ -577,7 +577,8 @@ dialog [data-form=bizCreate] label[hidden]{display:none}
 .msNodes button:hover,.msTrack button:hover{background:#f0f7f6}
 .msNodes small{margin:2px 0 0;font-size:13px;color:#556d76}
 .msLinks{gap:8px;flex-wrap:wrap}
-.msLinks button{color:#0c6257;padding:6px 12px;font-size:14px}
+.msLinks button{padding:6px 12px;font-size:14px}
+.msLinks button:not(.primary){color:#0c6257}
 .msStep{border-top:1px solid #e3ebeb;padding:12px 0 8px}
 .msStep .row{margin:0 0 5px}
 .msStep .row b{font-weight:600}
@@ -681,3 +682,14 @@ form[data-form=notes] blockquote{margin:8px 0;padding:4px 12px;border-left:3px s
 .caseGuide button.link{white-space:normal;text-align:left;overflow-wrap:anywhere}
 .caseGuide small{margin:3px 0}
 .caseMemo{white-space:pre-wrap;overflow-wrap:anywhere}
+
+.importBox{width:min(560px,76vw);overflow-wrap:anywhere}
+#dropCase{text-align:center;background:#f6faf9;border:1px dashed #8dbab3;border-radius:12px;padding:24px 12px}
+#dropCase.over{background:#e4f5ee;border-color:#096957}
+.importButtons{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+#dropCase .importButtons{justify-content:center;margin:16px 0}
+#dropCase button{border:1px solid #99bab6;border-radius:7px;padding:9px 16px;background:white;color:#135d56}
+#dropCase input[hidden],.importBox [hidden]{display:none!important}
+#caseProgress{width:100%;accent-color:#126958;height:12px}
+#caseDetails div{max-height:24vh;overflow:auto}
+#caseDetails{color:#933f19}

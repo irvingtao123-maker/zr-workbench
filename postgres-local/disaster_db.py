@@ -118,7 +118,15 @@ def fingerprint(db, version=3):
            from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace
            where nspname !~ '^pg_' and nspname<>'information_schema' order by 1,2,3""",
     ):
-        controls.append(hashlib.sha256(json.dumps(db.execute(query).fetchall()).encode()).hexdigest())
+        records=db.execute(query).fetchall()
+        if not controls:
+            # pg_dump flattens the three-column tuple equality in the intake policy.
+            # Match only that clause, including the following legacy predicate.
+            plain='((v.id = auto_filing.file) AND (v.project_id = auto_filing.project_id) AND (v.sha256 = auto_filing.sha))'
+            flat=plain[1:-1]+' AND (v.legacy_id IS NULL)'
+            records=[(*row[:-1],row[-1].replace(flat,plain+' AND (v.legacy_id IS NULL)'))
+                     if row[:3]==('desk','auto_filing','intake') and row[-1] else row for row in records]
+        controls.append(hashlib.sha256(json.dumps(records).encode()).hexdigest())
     if version>=3:
         procedures=db.execute("""select n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),
             pg_get_userbyid(p.proowner),p.prosecdef,pg_get_functiondef(p.oid),
@@ -142,7 +150,10 @@ def evidence(db):
     originals, uploads = [], 0
     for key, digest, size, space, path, body_ok in versions:
         require(bool(re.fullmatch('[a-f0-9]{64}', digest)) and size >= 0 and path, 'version_invalid')
-        if space == '上传库':
+        if space == '原件库':
+            require(path==digest and body_ok is None,'blob_invalid')
+            originals.append(dict(id=key,path='case-files/zr_workbench/'+digest,sha=digest,size=size))
+        elif space == '上传库':
             require(body_ok, 'upload_mismatch')
             uploads += 1
         else:

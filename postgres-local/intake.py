@@ -23,7 +23,11 @@ def stage(c,k,key,fn):
             fn()
             c.execute("select pg_advisory_xact_lock(hashtextextended(%s,0))",('claims'+PROJECT,))
             if c.execute("select from zr.version where prior=%s",(k,)).fetchone():raise ValueError('version')
+            if not c.execute("select 1 from zr.version where id=%s",(k,)).fetchone():raise ValueError('removed')
             mark(c,k,key)
+            if key=='解析':
+                c.execute("""update desk.intake_status set state='需处理',reason='未识别到文字，请核对原件或补传清晰版本'
+                  where file=%s and stage='解析' and exists(select from desk.extraction where file=%s and fragments='[]'::jsonb)""",(k,k))
         return True
     except Exception as exc:
         mark(c,k,key,True)
@@ -32,9 +36,12 @@ def stage(c,k,key,fn):
 def waiting(c,stage):
     return c.execute("""select v.id from zr.version v join desk.extraction e on e.file=v.id and v.sha256=e.sha
        left join desk.intake_status s on s.file=v.id and s.stage=%s
-       where v.legacy_id is null and v.project_id=%s and not exists(select from zr.version where prior=v.id)
+       where v.legacy_id is null and e.fragments<>'[]'::jsonb and v.project_id=%s
+       and not exists(select from zr.location where file=v.id and lower(filename) like '%%.zip') and not exists(select from zr.version where prior=v.id)
        and (s.state is null or s.state='待重试' and s.due<=now())
-       and (%s='关联' or exists(select from desk.intake_status i where i.file=v.id and i.stage='关联' and i.state='完成'))""",(stage,PROJECT,stage)).fetchall()
+       and (%s='关联' or (not exists(select from desk.member m where m.file=v.id)
+        and not exists(select from zr.location l where l.file=v.id and l.filename ~* '[.]html?$')))
+       and (%s='关联' or exists(select from desk.intake_status i where i.file=v.id and i.stage='关联' and i.state='完成'))""",(stage,PROJECT,stage,stage)).fetchall()
 def process_queue(c,files,process):
     for row in files:
         stage(c,row['id'],'解析',lambda:process(c,row,{},{}))
@@ -71,6 +78,16 @@ def install(app,rows,guard,one,audit):
            from zr.version v join zr.document d on d.id=v.doc left join desk.extraction e on e.file=v.id and v.sha256=e.sha
            where v.legacy_id is null and not exists(select from zr.version where prior=v.id)
            order by d.title,v.edition desc""")
+        from case_jobs import progress
+        states=progress(rows)
+        for item in items:
+            s=states.get(item['file'],{})
+            if s.get('localOnly'):
+                item['steps']=item.get('steps') or {}
+                item['steps']['判读']=dict(state='本地处理',tries=0,reason='')
+            if s.get('packet'):
+                item['parsed']=s['processing']
+                item['steps']={key:dict(state='按包内文件处理',tries=0,reason='') for key in ['解析','判读','关联']}
         return dict(items=items,automatic=enabled() and g.c.info.dbname=='zr_workbench')
     @app.post('/api/intake/<uuid:k>/retry')
     def retry(k):

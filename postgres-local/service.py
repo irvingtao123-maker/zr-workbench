@@ -19,8 +19,8 @@ ph=PasswordHasher()
 dummy=ph.hash(secrets.token_urlsafe())
 host='127.0.0.1:19312'
 root=Path(__file__).resolve().parent
-def db():
-    return psycopg.connect(user='zr_web',row_factory=dict_row,connect_timeout=4,
+def db(database=None):
+    return psycopg.connect(dbname=database,user='zr_web',row_factory=dict_row,connect_timeout=4,
         options='-c statement_timeout=8000 -c lock_timeout=3000 -c search_path=pg_catalog,zr')
 
 def one(q,args=()):
@@ -46,7 +46,7 @@ def check_pwd(h,s):
     except VerifyMismatchError:return False
 
 import desk_http
-desk_http.install(app,lambda: db(),one,lambda:host)
+desk_http.install(app,lambda *args: db(*args),one,lambda:host)
 
 cloud_oidc.install(app,one,audit)
 
@@ -75,6 +75,7 @@ def login():
               or (setup and a['enabled'])):
         check_pwd(dummy,s)
         abort(401,'账号、口令或设置码无效')
+    if name=='system_auto':abort(401)
     if a and a['blocked']:abort(429)
     if a and one('select hub.is_cloud(%s) as value',(name,))['value']:
         check_pwd(dummy,s)
@@ -101,10 +102,12 @@ def login():
 
 @app.post('/api/logout')
 def logout():
+    if g.cloud:cloud_oidc.require_logout_browser(g.digest)
+    redirect_to=cloud_oidc.begin_logout(g.digest) if g.cloud and g.body.get('cloud') is True else None
     g.c.execute('delete from desk.session where digest=%s',(g.digest,))
     cloud_oidc.discard(g.digest)
     audit('退出')
-    return dict(ok=True)
+    return dict(ok=True,redirect=redirect_to)
 @app.post('/api/password')
 def change_password():
     if g.cloud:abort(403,'云盘账号在 OpenCloud 中管理密码')
@@ -128,7 +131,7 @@ def accounts():
 def manage():
     guard('admin')
     name=field('login',32)
-    if name=='admin' or name==g.name or not re.fullmatch('[a-z][a-z0-9_]{2,31}',name):abort(400)
+    if name in ('admin','system_auto') or name==g.name or not re.fullmatch('[a-z][a-z0-9_]{2,31}',name):abort(400)
     action=field('action')
     if action in ('role','reset') and one('select hub.is_cloud(%s) as value',(name,))['value']:abort(403,'云盘经办人账号仅可停用或启用')
     if action in ('create','role'):
@@ -216,6 +219,12 @@ def milestones(actions, privileged, tasks, upcoming):
 project_progress.install(app,one,rows,guard,field,audit)
 follow_activity.install(app,one,rows,guard,field,audit,MILESTONES)
 
+
+def supplemental(lines=None):
+    if g.user['level'] not in ('admin','operator','lawyer'):return [],{}
+    if lines is None:lines=rows('select seq,label,amount,principal from zr.line where project_id=%s',(g.p,))
+    return live_evidence.project(rows,g.p,lines)
+
 @app.get('/api/home')
 def home(task_items=None):
     if g.user['level']=='guest':return dict(user=g.user)
@@ -231,13 +240,40 @@ def home(task_items=None):
         if any((x['id'],k) in closed for k in ('改期通知','会议结果','补件办理','实际递交')):continue
         upcoming.append({k:x[k] for k in ('id','title','kind','owner','due')})
     tasks=task_items if task_items is not None else rows(queries['tasks'])
+    additions,_=supplemental()
+    if hasattr(g,'shadow') and privileged:
+        import desk_queue
+        tasks=desk_queue.compact(g.c,g.p,tasks,additions,actions)
+    routed={'checks':[],'review':[],'trace':[]}
+    if hasattr(g,'shadow'):
+        follow=[]
+        for t in tasks:
+            area=None
+            if t['step']=='filing-reconcile':
+                area='review' if t['title'].endswith('最终确认') else 'checks'
+            elif t['step']=='intake-review' and not t['due'] and not t['title'].startswith('核实送达'):
+                item=next((x for x in additions if x['file']==t['file']),{})
+                if item.get('kind')=='付款' or '付款' in t['title']:area='trace'
+                elif item.get('kind') not in ('补正','回执','程序'):area='review'
+            if area:routed[area].append(t)
+            else:follow.append(t)
+        tasks=follow
     nodes=milestones(actions,privileged,tasks,upcoming)
+    if hasattr(g,'shadow') and privileged:
+        import meeting_flow
+        meeting_flow.project(rows,tasks,nodes)
+    for n in nodes:
+        n['supplements']=[a for a in additions if a['node']==n['id']]
     events=rows('''select id,title,kind,node,reported::text,day::text,note,
             case when %s then source end as source from event where project_id=%s
             order by reported desc nulls last,id''',(privileged,g.p))
     for event in events:
         event['tasks']=[{k:t[k] for k in ('id','step','title','status')} for t in tasks if t['event_id']==event['id']]
     day=one("select (now() at time zone 'Asia/Shanghai')::date::text today")['today']
+    if task_items is not None and hasattr(g,'shadow') and privileged:
+        area=request.args.get('area')
+        if area in routed:
+            return dict(items=routed[area],today=day)
     if task_items is not None:
         return dict(project=project_progress.current(one),today=day,items=tasks,milestones=nodes,events=events,
             schedule=upcoming,changes=follow_activity.history(rows),
@@ -245,14 +281,14 @@ def home(task_items=None):
     work=sorted((t for t in tasks if t['status'] not in ('已完成','预置待核')),
                 key=lambda t:(t['due'] or '9999-12-31',t['title']))
     mine=[x for x in work if x['assignee']==g.name]
-    return dict(user=dict(g.user,cloud=g.cloud),progress=progress,mine=mine[:10],today=day,
+    return dict(unified=bool(app.config.get('UNIFIED_LOCAL')),user=dict(g.user,cloud=g.cloud,independent=bool(re.fullmatch('zr_project_[a-f0-9]{12}',g.c.info.dbname))),progress=progress,mine=mine[:10],today=day,
         schedule=sorted(upcoming,key=lambda x:x['due'])[:8],schedule_count=len(upcoming),
         assigned=len(mine),unassigned=sum(not x['assignee'] or not x['available'] for x in work) if privileged else None,
         overdue=sum(bool(x['due'] and x['due']<day) for x in work) if privileged else None,
         project=project_progress.current(one),milestones=nodes,
         stats=one("""select (select count(*) from document) docs,(select count(*) from exception where status='待核') issues,
-        (select count(*) from task where status not in ('已完成','预置待核')) pending,
-        (select count(*) from filing) filings,count(*) lines,sum(amount) total,max(header_delta) gap from claim_check"""),
+        %s::integer pending,
+        (select count(*) from filing) filings,count(*) lines,sum(amount) total,max(header_delta) gap from claim_check""",(len(work),)),
         events=events,
         issues=rows('select id,kind,observed,expected,delta,status from exception order by kind'))
 
@@ -276,15 +312,16 @@ queries={
  t.step,t.origin as event_id,tn.node,coalesce(p.assignee,f.assignee) assignee,
  f.assignee original_assignee,f.reason original_reason,coalesce(f.deadline,t.due)::text original_due,
  f.kind,f.subject origin,coalesce(p.reason,f.reason) reason,o.source_batch is not null as template,
- p.file,d.title document,v.edition,p.claim_line,l.seq,l.label product,
+ coalesce(p.file,incoming.id) file,d.title document,v.edition,p.claim_line,l.seq,l.label product,
  exists(select from zr.version newer where newer.prior=p.file) superseded,
  exists(select from desk.account a where a.project_id=t.project_id and a.enabled and a.level in ('admin','operator')
          and a.login=coalesce(p.assignee,f.assignee)) available
  from task t join object o on o.id=t.id left join desk.follow_link f on f.task=t.id
  left join desk.task_node tn on (tn.project_id,tn.task)=(t.project_id,t.id)
  left join lateral (select * from desk.task_plan tp where tp.project_id=t.project_id and tp.task=t.id order by tp.rev desc limit 1) p on true
- left join version v on v.id=p.file left join document d on d.id=v.doc
- left join line l on l.id=p.claim_line order by o.created_at desc,t.title"""
+ left join version incoming on incoming.id=case when left(o.source_key,7)='intake:' then substring(o.source_key from 8)::uuid end
+ left join version v on v.id=coalesce(p.file,incoming.id) left join document d on d.id=v.doc
+ left join line l on l.id=p.claim_line where (o.source_key is null or left(o.source_key,7)<>'intake:' or (incoming.id is not null and not exists(select from version n where n.prior=incoming.id))) order by o.created_at desc,t.title"""
 }
 def task_context():
     if g.user['level'] not in ('admin','operator'):return []
@@ -384,6 +421,19 @@ def listing(key):
             select v.doc,min(l.space) space,min(l.path) path from zr.version v
             join zr.location l on (l.project_id,l.file)=(v.project_id,v.id)
             where v.project_id=%s and v.edition=1 group by v.doc having count(*)=1""",(g.p,))}
+        sources={}
+        for src in rows("""select d.file,d.path,d.state from desk.delivery d where d.project_id=%s
+             and not exists(select from desk.removal x where (x.project_id,x.path)=(d.project_id,d.path) and x.desired<>'恢复')
+             order by created,path""",(g.p,)):
+            *folder,title=src['path'].split('/')
+            sources.setdefault(src['file'],[]).append(dict(folder=folder or ['上传资料'],title=title,sync=src['state'],source=src['path']))
+        for x in rows("""select m.file,m.path,d.path archive from desk.member m join desk.delivery d on d.file=m.parent
+             join zr.version v on v.id=m.parent where m.project_id=%s and not exists
+             (select from desk.removal b where b.project_id=d.project_id and b.path=d.path and b.desired<>'恢复')""",(g.p,)):
+            *folder,title=(x['archive']+'（包内）/'+x['path']).split('/')
+            sources.setdefault(x['file'],[]).append(dict(folder=folder,title=title,sync='包内原件'))
+        from case_jobs import progress
+        states_by_id=progress(rows)
         scanned={r['file']:r['pages'] for r in rows("""select p.file,count(*) pages from desk.pp_page p join zr.version v on p.file=v.id and p.sha=v.sha256 group by p.file""")}
         scans={r['file']:r for r in rows("select file,count(*) pages,(array_agg(suggestion order by page))[1] hint from desk.ocr_page group by file")}
         tags={}
@@ -394,12 +444,27 @@ def listing(key):
         for r in result:
             r['tags']=list(tags.get(r['file'],{}))
             r['folder']=folders.get(r['doc'],[])
+            r.update(states_by_id.get(r['file'],{}))
+            aliases=sources.get(r['file'])
+            if aliases:
+                states={a['sync'] for a in aliases}
+                r['sync']=next(s for s in ['同名冲突','需处理','重试中','待同步','已同步','本地保存','包内原件'] if s in states)
+                if r['folder'] and r['folder']!=['上传资料'] and r['edition']==1:
+                    aliases=[dict(folder=r['folder'],title=r['title'],sync='')]+aliases
+                r['sources']=aliases
+                r['folder']=aliases[0]['folder']
             r['pp_pages']=scanned.get(r['file'],0)
             scan=scans.get(r['file'])
             r['ocr']=''
             if scan:
                 codes=scan['hint'].get('candidates',[])
                 r['ocr']=str(scan['pages'])+' 页'+(' · '+NAMES.get(codes[0],'') if codes else '')
+    if key=='files':
+        return dict(items=result,groups=[dict(name=g['name'],children=[c['name'] for c in g['children']]) for g in TAXONOMY['groups']])
+    if key=='claims':
+        supplements,linked=supplemental(result)
+        for r in result:r['supplements']=linked.get(r['seq'],[])
+        return dict(items=result,supplements=supplements)
     return dict(items=result)
 
 def bind_task(k,node):
@@ -576,13 +641,16 @@ def download(k):
     guard('operator','admin','lawyer')
     row,f=content(k)
     audit('下载原件',str(k))
-    return send_file(f,as_attachment=True,mimetype='application/octet-stream',download_name=row['filename'],conditional=False)
+    response=send_file(f,as_attachment=True,mimetype='application/octet-stream',download_name=row['filename'],conditional=False)
+    response.content_length=row['size_bytes']
+    return response
 
 from archive_api import install,NAMES
 from support.archive_classification import TAXONOMY
 ARCHIVE_PARENTS={c['code']:g['name'] for g in TAXONOMY['groups'] for c in g['children']}
 content=install(app,one,rows,guard,field,audit,verified_file,queries)
 from claims import install_claims
+import live_evidence
 install_claims(app,one,rows,guard,field,audit,content)
 
 from trace_api import install_trace
@@ -611,4 +679,8 @@ for module in (page_locator,practice):
     module.install(app,one,rows,guard,field,audit,content)
 
 if __name__=='__main__':
+    if os.environ.get('PGDATABASE')=='zr_workbench' and os.environ.get('PGHOST')==str(Path.home()/'Library/Application Support/ZRLocalPG/socket'):
+        import unified
+        unified.install(app,field)
     serve(app,host='127.0.0.1',port=19312,threads=5,max_request_body_size=54*1024**2,channel_timeout=30)
+

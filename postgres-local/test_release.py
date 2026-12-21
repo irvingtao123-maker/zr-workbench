@@ -6,6 +6,7 @@ import schema_release as release
 def migrate_test(c):
     assert c.info.dbname.startswith('zr_desk_test_')
     before=c.execute("select to_regclass('desk.cloud_archive')").fetchone()[0]
+    count=c.execute("select count(*) from desk.schema_release").fetchone()[0] if before else 0
     class Rollback(Exception):pass
     try:
         with c.transaction():
@@ -14,7 +15,7 @@ def migrate_test(c):
             raise Rollback
     except Rollback:pass
     assert before==c.execute("select to_regclass('desk.cloud_archive')").fetchone()[0]
-    assert release.ensure_schema(c)==int(not before)
+    assert release.ensure_schema(c)==len(release.MIGRATIONS)-count
     assert release.ensure_schema(c,check=True)==release.ensure_schema(c)==0
     for change in ["update desk.schema_release set digest=repeat('0',64)",'drop index desk.cloud_archive_version']:
         try:
