@@ -183,6 +183,19 @@ def quiesce(services, volumes):
                 verify_gateway()
 
 
+# Named browser sources and notices needed when rebuilding from the runtime bundle.
+# Do not broaden the extension list to arbitrary local scripts or text files.
+BROWSER_FILES = {
+    "overlay/case-claim-reference.js", "overlay/case-views-reference.js",
+    "overlay/workboard-reference.js", "overlay/case-card.LICENSE.txt",
+    "overlay/case-icons.LICENSE.txt", "overlay/asset-chart/sankey.d.mts",
+    "overlay/asset-chart/sankey.mjs.LICENSE.txt", "overlay/asset-chart/rebuild.cjs",
+    "overlay/asset-chart/LICENSE-d3", "overlay/asset-chart/LICENSE-echarts",
+    "overlay/asset-chart/LICENSE-tslib", "overlay/asset-chart/LICENSE-zrender",
+    "overlay/asset-chart/NOTICE-echarts",
+}
+
+
 def runtime_tar(path):
     with tarfile.open(path, "x:gz") as arc:
         for name in RUNTIME:
@@ -196,7 +209,8 @@ def runtime_tar(path):
                     continue
                 if any(part in {"__pycache__", "node_modules", "dist"} for part in relative.parts):
                     continue
-                if base.is_dir() and source.suffix not in {".py", ".tsx", ".css", ".json", ".mjs", ".ts"} and source.name!="Dockerfile":
+                if (base.is_dir() and source.suffix not in {".py", ".tsx", ".css", ".json", ".mjs", ".ts"}
+                        and source.name != "Dockerfile" and relative.as_posix() not in BROWSER_FILES):
                     continue
                 if source.is_symlink():
                     raise ValueError("运行配置包含符号链接：" + str(source.relative_to(ROOT)))
