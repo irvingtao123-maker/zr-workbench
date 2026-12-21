@@ -1,5 +1,6 @@
 set -euo pipefail
 here=$PWD
+test -s index/outputs/产品调查证据库/liquidation-seeds.json
 mkdir -p index/outputs/产品调查证据库/verified worker/postgres-local
 cp patch/*.py worker/postgres-local/
 cp watch.py worker/postgres-local/

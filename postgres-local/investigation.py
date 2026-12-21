@@ -117,7 +117,7 @@ def tick(name):
         if jobs:
             import subprocess,sys
             try:
-                subprocess.run([sys.executable,'-B',str(ROOT/'postgres-local'/'investigation.py'),'worker',name],
+                subprocess.run([sys.executable,'-B',str(Path(__file__).resolve()),'worker',name],
                     check=True,timeout=1800,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             except (subprocess.SubprocessError,OSError):
                 c.execute("update desk.research_run set status='中断，待重查' where status='调查中'")
