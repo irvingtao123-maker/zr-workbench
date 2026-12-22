@@ -19,6 +19,9 @@ for m in 'claims live_evidence desk_queue phase7 case_store bulk case_jobs cente
   s=s[:s.index('def create(')]+s[s.index('def prepare('):]
   s=s.replace("with psycopg.connect(dbname=name) as c:", "with psycopg.connect(dbname=name) as c:")
  if m=='upload_tasks':
+  s=s.replace('where v.legacy_id is null and o.created_at>=%s', '''where ((v.legacy_id is null and o.created_at>=%s) or v.id in
+             (select distinct on (d.sha256) d.id from zr.version d join desk.origin_record r on d.id=r.file
+              where d.legacy_id is not null and r.data ? 'deadline_check' order by d.sha256,d.id))''')
   s=s[:s.rindex('            c.execute(',0,s.index('insert into desk.account'))]+s[s.index('            c.execute("insert into desk.task_node'):]
   s=s.replace("c.execute('set local session authorization zr_extract')","").replace("c.execute('reset session authorization')","")
  if m=='minutes_ai':
@@ -40,6 +43,7 @@ for m in 'claims live_evidence desk_queue phase7 case_store bulk case_jobs cente
     result=ledger([dict(x""")
   s=s.replace("return ledger([dict(r,file=str(i)) for i,r in c.execute(","return ledger([dict(r,file=str(i)) for i,r in c.execute(").replace("select file,data from desk.origin_record where file=any(%s) and rev=%s and data ? %s","select distinct on (v.sha256) r.file,r.data from desk.origin_record r join zr.version v on v.id=r.file where r.file=any(%s) and r.rev=%s and data ? %s order by v.sha256,v.id")
   s=s.replace('select v.id,r.data,e.state','select distinct on (v.sha256) v.id,r.data,e.state')
+  s=s.replace("n.prior=v.id)'''"+",(REV,ENGINE,pid)", "n.prior=v.id) order by v.sha256,v.id'''"+",(REV,ENGINE,pid)")
  if m=='desk_refresh':s=s.replace("if not hasattr(g,'shadow'):abort(403)","if g.user['level'] not in ('admin','operator','lawyer'):abort(403)")
  write(f,s)
 s=get('desk_http.py').replace("not in (host,'localhost:19200')","!=host").replace("cloud_oidc.ORIGIN if request.host=='localhost:19200' else 'http://'+host","'https://'+host")
