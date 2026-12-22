@@ -228,7 +228,7 @@ main[data-view=tasks] td:first-child{min-width:9rem}
 .fileIcon.doc{color:#2c5b98;background:#e9f1fb}
 .fileIcon.sheet{color:#1b7054;background:#e5f3eb}
 .fileOps{gap:4px;justify-content:end;flex-wrap:nowrap}
-.fileRowMenu summary{border:0;background:none;letter-spacing:1px;padding:6px;color:#688388}
+.fileRowMenu summary{border:0;background:none;letter-spacing:1px;padding:6px;color:#47646b}
 .fileRowMenu .filePop{min-width:125px}
 @media(max-width:980px){
  .cabinetBody{padding:15px 12px}.fileRows .filePlace{display:none}.fileBar{gap:4px}
@@ -693,3 +693,16 @@ form[data-form=notes] blockquote{margin:8px 0;padding:4px 12px;border-left:3px s
 #caseProgress{width:100%;accent-color:#126958;height:12px}
 #caseDetails div{max-height:24vh;overflow:auto}
 #caseDetails{color:#933f19}
+
+header strong{min-width:0}
+#projectSelect{
+  appearance:none;cursor:pointer;max-width:min(34vw,22rem);
+  background:linear-gradient(45deg,transparent 50%,#b9e7df 50%) right 13px center/6px 6px no-repeat,
+    linear-gradient(135deg,#b9e7df 50%,transparent 50%) right 7px center/6px 6px no-repeat;
+  background-color:#122e3b;color:#fff;border:0;padding:7px 30px 7px 5px;text-overflow:ellipsis
+}
+#projectSelect:hover{background-color:#244854}
+#projectSelect:focus-visible{outline:2px solid #92e4d5;outline-offset:2px}
+#projectSelect option{color:#172f39;background:#fff}
+@media(max-width:760px){#projectSelect{max-width:48vw}}
+@media(forced-colors:active){#projectSelect{appearance:auto;background:none;color:ButtonText}}
