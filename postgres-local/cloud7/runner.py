@@ -65,7 +65,9 @@ def projects():
 def minutes():
  while True:
     try:
-        for db in projects():minutes_ai.tick(db)
+        for db in projects():
+            try:minutes_ai.tick(db)
+            except Exception as exc:print('project minutes',type(exc).__name__,flush=True)
     except Exception as e:print('minutes',type(e).__name__,flush=True)
     time.sleep(6)
 def watch():

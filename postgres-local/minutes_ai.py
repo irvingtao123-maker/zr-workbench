@@ -239,8 +239,9 @@ def tick(name):
 
 def watch(preferred,registry):
     while True:
-        try:
-            name=preferred()
-            if name in registry:tick(name)
-        except Exception as exc:logging.warning('minutes worker %s',type(exc).__name__)
+        for name in registry.copy():
+            try:
+                tick(name)
+            except Exception as exc:
+                logging.warning('minutes worker %s',type(exc).__name__)
         time.sleep(4)
