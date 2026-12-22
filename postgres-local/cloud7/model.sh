@@ -1,0 +1,2 @@
+source ops.sh
+docker run -d --name zr-phase7-minutes --read-only --cap-drop ALL --security-opt no-new-privileges --user 10081:10081 --memory 192m --pids-limit 18 --restart unless-stopped -v "$live/model-gateway:/model:ro" -v "$base/minute:/minute" -v "$base/patch/model.py:/app/model.py:ro" -v "$base/patch/minute_prompt.py:/app/minute_prompt.py:ro" -e PYTHONPATH=/model -e ZR_DEEPSEEK_KEY_FILE=/model/deepseek.key "$(docker inspect zr-phase6-model-gateway --format '{{.Config.Image}}')" python -B /app/model.py
