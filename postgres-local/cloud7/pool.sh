@@ -17,6 +17,21 @@ insert into vault.access_map values('zr_extract',:'pid');
 insert into desk.account(login,secret,project_id,level,enabled) values('handler','!',:'pid','operator',true),('admin','!',:'pid','admin',true),('system_auto','!',:'pid','reader',false);
 insert into desk.refresh_tick values(0);
 grant update(rev) on zr.object to zr_builder; create policy builder_rev on zr.object for update to zr_builder using(kind='project'); grant execute on function zr.allowed(uuid) to zr_builder;
+-- Only a newly seeded isolated project may append declaration records.
+do $$
+declare t text;
+begin
+ if current_database() !~ '^zr_project_[a-f0-9]{12}$' or exists(select from zr.version) then raise exception 'not empty';end if;
+ foreach t in array array['anchor','citation','relation','claim','sheet','exception','product','tranche','line','calculation'] loop
+   execute format('grant select,insert on zr.%I to zr_builder',t);
+   execute format('create policy builder_seed on zr.%I for insert to zr_builder with check(true)',t);
+   if t not in ('line','sheet','calculation') then
+     execute format('create policy builder_child_read on zr.%I for select to zr_builder using(true)',t);
+   end if;
+ end loop;
+end$$;
+grant update(title) on zr.task to zr_builder;
+create policy builder_child_title on zr.task for update to zr_builder using(step='filing-reconcile' and status='待办理');
 grant update(name) on zr.project to zr_builder;
 create policy builder_title on zr.project for update to zr_builder using(true);
 SQL
