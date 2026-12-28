@@ -38,6 +38,9 @@ test('overview distinguishes draft principal from filed totals and preserves rol
   assert.match(draft,/data-phase="s2"[^>]*aria-current="step"/);
   assert.equal((draft.match(/aria-current="step"/g)||[]).length,1);
   assert.match(draft,/id="msEdit"/);
+  h.project.advice={phase:'s3',stage:'preparation',reason:'已核对<原件>',change:true};
+  assert.match(render('operator'),/已核对&lt;原件&gt;.*msSuggest.*资产核查与处置/);
+  assert.doesNotMatch(render('reader'),/msSuggest|已核对/);
   h.stats.lines=3;
   const filed=render('lawyer');
   assert.match(filed,/申报明细合计.*6,789\.01.*申报记录/);

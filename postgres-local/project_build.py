@@ -13,7 +13,7 @@ def dispatch(c,pid):
         where t.project_id=%s and o.source_key like 'p7:%%' and t.status='待办理'
         and not exists(select from desk.task_plan p where p.task=t.id) on conflict do nothing""",(pid,))
 
-def milestone(visible,book,minutes,verified):
+def milestone(visible,book,minutes,verified,notices=()):
     """Only current versions count. A report of a filing is not proof of submission."""
     from decimal import Decimal
     active=set(map(str,visible))
@@ -28,6 +28,9 @@ def milestone(visible,book,minutes,verified):
     if verified:
         basis.update(str(f) for f in verified)
         return 's3','followup','已复核实际递交记录，回执及审核结论仍按各自凭证核对。',sorted(basis)
+    if notices:
+        basis.update(map(str,notices))
+        return 's3','preparation','会议通知已复核，进入核查阶段。申报递交情况另核。',sorted(basis)
     if rows and len(matched)==len(rows):
         return 's3','preparation',f'{len(rows)} 笔合同均已核对份额或受让依据，进入资产核查。付款、身份和申报仍需核对。',sorted(basis)
     if minutes:
@@ -58,8 +61,11 @@ def verified_deliveries(actions,visible):
     return verified
 
 def reconcile(c,pid,visible,book):
-    prev=c.execute("""select rev,phase,stage,actor from desk.project_progress
-        where project_id=%s order by rev desc limit 1""",(pid,)).fetchone()
+    prev=c.execute("""select r.rev,r.phase,r.stage,r.actor,r.note,
+        case when p.status<>'本地独立项目' then p.phase end,
+        case when p.status<>'本地独立项目' then p.stage end
+        from desk.project_progress r join zr.project p on p.id=r.project_id
+        where r.project_id=%s order by r.rev desc limit 1""",(pid,)).fetchone()
     if prev and prev[3]!='system_auto':return
     if not prev and not visible:return
     if not prev and c.execute("""select 1 from zr.project where id=%s and status<>'本地独立项目'
@@ -68,18 +74,33 @@ def reconcile(c,pid,visible,book):
     minutes=[f for f, in c.execute("""select file from desk.minutes_ai
                 where project_id=%s and file=any(%s::uuid[]) and facts<>'[]'::jsonb
                 and file in (select file from desk.minute_sources())""",(pid,list(visible)))]
-    verified=verified_deliveries(c.execute("""select a.id,a.parent,a.file,a.kind,
+    actions=list(c.execute("""select a.id,a.parent,a.file,a.kind,
           (select decision from desk.case_step where subject=a.id order by rev desc limit 1)
-          from desk.case_action a where a.project_id=%s""",(pid,)),visible)
-    phase,stage,note,basis=milestone(visible,book,minutes,verified)
+          from desk.case_action a where a.project_id=%s""",(pid,)))
+    verified=verified_deliveries(actions,visible)
+    notices={f for _,parent,f,kind,state in actions if kind=='会议通知' and parent is None and state=='通过' and f in visible}
+    phase,stage,note,basis=milestone(visible,book,minutes,verified,notices)
     if prev:
         prior=c.execute('select files from desk.progress_basis where project_id=%s and rev=%s',(pid,prev[0])).fetchone()
         old=set(map(str,prior[0])) if prior else set()
         stale=bool(old-set(map(str,visible)))
-        if (phase,stage)==prev[1:3] and prior and not stale:
-            if old==set(basis) or (phase=='s2' and not minutes):return
-        if stale or phase<prev[1] or (prev[2]=='followup' and stage!='followup'):
+        # Old workers sometimes overwrote an imported stage with a lower
+        # automatic revision. Recover the project label, never a delivery fact.
+        floor=max(prev[1],prev[5] or '')
+        regression=phase<floor
+        if regression:
+            phase=floor
+            note='保留当前项目阶段，请核对最新案卷及办理情况。'
+        stages=('preparation','filing','followup','distribution')
+        imported=prev[6] in stages and stages.index(prev[6])>stages.index(stage)
+        if imported:
+            stage=prev[6]
+            note='沿用原项目申报环节，待核实。递交、回执和到账以复核凭证为准。'
+        elif regression or (prev[2]=='followup' and stage!='followup'):
             note='原依据已换版、移除或不再成立，需重核。'+note
+        if (phase,stage)==prev[1:3] and prior and not stale:
+            if old==set(basis) and prev[4]==note:return
+            if phase=='s2' and not minutes and not regression and prev[4]==note:return
     rev=prev[0]+1 if prev else 1
     if c.execute("""insert into desk.project_progress(project_id,rev,phase,stage,note,actor)
         values(%s,%s,%s,%s,%s,'system_auto') on conflict do nothing returning rev""",

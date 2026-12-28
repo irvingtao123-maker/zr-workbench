@@ -322,11 +322,11 @@ def install_claims(app,one,rows,guard,field,audit,content):
         if state=='通过' and re.fullmatch('zr_project_[a-f0-9]{12}',g.c.info.dbname):
             current=compute()
             if current['lines'] and all(x['state']=='通过' for x in current['lines']+current['issues']):
-                prev=one('select rev,phase,actor from desk.project_progress order by rev desc limit 1')
+                prev=one('select rev,phase,actor,stage from desk.project_progress order by rev desc limit 1')
                 if prev and prev['phase']=='s3' and prev['actor']=='system_auto':
                     g.c.execute("""insert into desk.project_progress(project_id,rev,phase,stage,note,actor)
-                      values(%s,%s,'s4','preparation','全部申报明细及差异已复核，待交付。尚未确认递交。',%s)
-                      on conflict do nothing""",(g.p,prev['rev']+1,g.name))
+                      values(%s,%s,'s4',%s,'全部申报明细及差异已复核，待交付。递交情况以凭证为准。',%s)
+                      on conflict do nothing""",(g.p,prev['rev']+1,prev['stage'],g.name))
         audit('申报核对 '+state,str(k))
         return dict(ok=True)
 

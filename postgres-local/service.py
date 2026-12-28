@@ -323,8 +323,14 @@ def home(task_items=None,*,area=None):
     for event in events:
         event['tasks']=[{k:t.get(k) for k in ('id','step','title','status','feedbackState')} for t in tasks if t['event_id']==event['id']]
     day=one("select (now() at time zone 'Asia/Shanghai')::date::text today")['today']
+    project=project_progress.current(one)
+    if project.get('status')=='迁移待复核':
+        project['pendingStage']=not project.get('registered') or (
+            app.config.get('UNIFIED_LOCAL') and one('select desk.pending_stage() pending')['pending'])
+    if app.config.get('UNIFIED_LOCAL') and privileged:
+        project['advice']=meeting_flow.stage_advice(project,nodes)
     if task_items is not None:
-        return dict(project=project_progress.current(one),today=day,items=tasks,milestones=nodes,events=events,
+        return dict(project=project,today=day,items=tasks,milestones=nodes,events=events,
             schedule=upcoming,changes=follow_activity.history(rows),
             registrations=rows(project_progress.HISTORY,(g.p,)) if privileged else [])
     work=sorted((t for t in tasks if t['status']!='已完成'),
@@ -342,7 +348,7 @@ def home(task_items=None,*,area=None):
         schedule=sorted(upcoming,key=lambda x:x['due'])[:8],schedule_count=len(upcoming),
         assigned=len(mine),unassigned=sum(not x['assignee'] or not x['available'] for x in work) if privileged else None,
         overdue=sum(bool(x['due'] and x['due']<day) for x in work) if privileged else None,
-        project=project_progress.current(one),milestones=nodes,
+        project=project,milestones=nodes,
         stats=one("""select (select count(*) from document) docs,(select count(*) from exception where status='待核') issues,
         %s::integer pending,
         (select count(*) from filing) filings,count(*) lines,sum(principal) principal,sum(amount) total,max(header_delta) gap from claim_check""",(len(work),)),

@@ -144,7 +144,7 @@ async function loadFilingStatus(box){
     const filing=home.milestones.find(n=>n.id==='claim-filing');
     const event=home.events.find(e=>e.node==='claim-filing');
     const proof=filingEvidence(home),stage=(filingStages[home.project.stage]||'申报环节待登记')+
-      (home.project.status==='迁移待复核'&&!home.project.registered?'（待核实）':'');
+      (home.project.pendingStage?'（待核实）':'');
     const next=filingNextTask(filing);
     const trail=home.milestones.flatMap(n=>n.records||[]).filter(r=>casePages.filing[1].includes(r.kind))
       .sort((a,b)=>b.day.localeCompare(a.day));

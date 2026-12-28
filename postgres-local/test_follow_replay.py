@@ -439,16 +439,37 @@ class Register(unittest.TestCase):
             self.assertTrue(retry()['ok'])
             self.assertIn('insert into desk.log',g.c.execute.call_args.args[0])
 
+    def test_guidance(self):
+        from meeting_flow import stage_advice
+        project=dict(phase='s2',stage='preparation',registered=True)
+        tasks=[dict(step=k,status='已完成') for k in ('intake-check','product-position','index-versions')]
+        node=dict(id='M21',phase='s2',tasks=tasks)
+        self.assertEqual(stage_advice(project,[node])['phase'],'s3')
+        tasks.append(dict(step='index-versions',status='待办理'))
+        self.assertIsNone(stage_advice(project,[node]))
+        u=dict(actor='system_auto',day='2026-12-17',task='t',conflict=True)
+        feedback=dict(id='claim-meeting',updates=[u])
+        self.assertFalse(stage_advice(project,[feedback])['change'])
+        feedback['updates'].append(dict(u,day='2026-12-18',conflict=False))
+        a=stage_advice(project,[feedback])
+        self.assertEqual((a['phase'],a['stage']),('s3','preparation'))
+        self.assertEqual(project['phase'],'s2')
+        node['records']=[dict(state='通过',kind='实际递交')]
+        self.assertEqual(stage_advice(project,[node])['stage'],'followup')
+        node['records'][0]['state']='需重核'
+        self.assertFalse(stage_advice(project,[node])['change'])
+        self.assertEqual(milestone(['f'],dict(rows=[]),[],[],['f'])[:2],('s3','preparation'))
+
     def test_retraction_preserves_manual(self):
         db=MagicMock()
         db.execute.return_value.fetchone.return_value=(1,'s4','distribution','operator')
         reconcile(db,uuid.uuid4(),[],dict(rows=[]))
         self.assertEqual(db.execute.call_count,1)
         db=MagicMock()
-        db.execute.return_value.fetchone.side_effect=[(1,'s3','preparation','system_auto'),([uuid.uuid4()],),(2,)]
+        db.execute.return_value.fetchone.side_effect=[(1,'s3','preparation','system_auto','旧依据',None,None),([uuid.uuid4()],),(2,)]
         reconcile(db,uuid.uuid4(),[],dict(rows=[]))
         call=next(call for call in db.execute.call_args_list if 'insert into desk.project_progress' in call.args[0])
-        self.assertEqual(call.args[1][2],'s1')
+        self.assertEqual(call.args[1][2],'s3')
         self.assertIn('需重核',call.args[1][4])
 
 if __name__=='__main__':unittest.main()

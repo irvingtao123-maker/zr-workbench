@@ -3,8 +3,20 @@ import uuid
 from flask import g,abort
 import minutes_ai
 
+# Same current-project scope as desk.reader_progress(). Return a flag only.
+PENDING_STAGE_SQL="""create or replace function desk.pending_stage() returns boolean
+    language sql stable security definer set search_path=pg_catalog as $$
+    select coalesce((select r.actor='system_auto' and starts_with(r.note,'沿用原项目申报环节，待核实。')
+        from desk.project_progress r join desk.identity() i using(project_id)
+        where i.level in ('reader','lawyer','operator','admin')
+        order by r.rev desc limit 1),true)
+    $$;
+    revoke all on function desk.pending_stage() from public;
+    grant execute on function desk.pending_stage() to zr_web"""
+
 def prepare(c):
     minutes_ai.prepare(c)
+    c.execute(PENDING_STAGE_SQL)
     if c.info.dbname=='zr_workbench' and c.execute("select to_regprocedure('hub.reader_files()')").fetchone()[0]:
         # Expose only the category decision for readable files, never internal
         # follow-up material, processing status, text, or the reviewer roster.
@@ -168,3 +180,48 @@ def retry():
     g.c.execute('insert into desk.log(actor,action,target,project_id) values(%s,%s,%s,%s)',
                 (g.name,'重试跟进分析',str(file),g.p))
     return dict(ok=True)
+
+# Only propose a change. Both views read the same active versions and task statuses.
+_CHECKPOINTS={
+    's1':{'scope-mandate','authority-handover','team-handover'},
+    's2':{'intake-check','product-position','index-versions'},
+    's3':{'filing-proof','feedback-result','meeting-report','property-sale'},
+}
+
+def stage_advice(project,nodes):
+    phase,stage=project.get('phase'),project.get('stage')
+    if phase not in ('s1','s2','s3','s4') or not stage:return None
+    def advice(reason,target=phase,step=stage):
+        return dict(reason=reason,phase=target,stage=step,change=(target,step)!=(phase,stage))
+
+    records=[r for n in nodes for r in n.get('records') or []]
+    passed={r['kind'] for r in records if r['state']=='通过'}
+    updates=[(n['id'],u) for n in nodes for u in n.get('updates',[])
+             if u.get('actor')=='system_auto']
+    latest={}
+    for node,u in updates:
+        key=u.get('task') or u.get('id')
+        latest[key]=max(latest.get(key,''),u['day'])
+    if any(u.get('conflict') and u['day']==latest[u.get('task') or u.get('id')] for _,u in updates):
+        return advice('同一事项的反馈有冲突，请先核对原文，暂时保留当前阶段。')
+    if any(r['state']=='需重核' for r in records) or (project.get('note') or '').startswith('原依据已换版、移除或不再成立，需重核。'):
+        return advice('原依据有变化，请在阶段记录中核实后再调整。')
+    active={node for node,u in updates if u['day']==latest[u.get('task') or u.get('id')]}
+    if '分配方案' in passed and stage!='distribution':
+        return advice('分配方案已复核，实际到账仍需单独核对。',max(phase,'s3'),'distribution')
+    if '实际递交' in passed and stage in ('preparation','filing'):
+        return advice('实际递交记录已复核，请跟进回执及审核结果。',max(phase,'s3'),'followup')
+    if phase<'s3' and passed & {'会议通知','会议结果','调查记录','权属登记','实际递交'}:
+        return advice('已有经复核的程序或资产核查记录。','s3')
+    tasks=[t for n in nodes if n.get('phase')==phase for t in n.get('tasks',[])]
+    if phase in _CHECKPOINTS and _CHECKPOINTS[phase]<={t['step'] for t in tasks} and all(
+            t['status']=='已完成' for t in tasks):
+        return advice('本阶段关键待办均已办结，请核对下一阶段安排。',{'s1':'s2','s2':'s3','s3':'s4'}[phase])
+    if active & {'claim-feedback','claim-meeting'}:
+        if phase<'s3':
+            return advice('跟进资料已涉及债权审查或债权人会议，建议进入核查阶段。','s3')
+        if stage=='preparation' and 'claim-filing' in active:
+            return advice('跟进资料已涉及申报及后续核查，请确认是否已开始办理申报。',phase,'filing')
+        if stage=='followup' and '实际递交' not in passed:
+            return advice('当前在跟进申报进展，沟通反馈不能确认已递交。')
+    return None

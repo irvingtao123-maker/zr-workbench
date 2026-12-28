@@ -65,15 +65,19 @@ function progressBrief(h,compact){
   const live=event?.actor==='system_auto';
   const conflict=sameDay.some(x=>x.conflict);
   const mark=conflict?'（反馈冲突，需核实）':'（待核）';
+  const advice=p.advice&&canEdit()?p.advice:null;
+  const target=advice?.change?[advice.phase!==p.phase?projectPhases[advice.phase]:'',
+    advice.stage!==p.stage?filingStages[advice.stage]:''].filter(Boolean).join(' · '):'';
+  const apply=target?'<div><button type="button" id="msSuggest" class="link">按建议调整至「'+esc(target)+'」</button></div>':'';
   const proof=[!live&&statements.length?'资料反馈'+mark+' '+auto[0].day+' · '+statements.join('；'):'',
-    derived&&recent?p.note:'',filingEvidence(h)].filter(Boolean).join(' ');
+    derived&&recent&&!advice?p.note:'',advice?.reason,filingEvidence(h)].filter(Boolean).join(' ');
   const summary=live?statements.join('；')+mark:text;
   const sources=[...new Map(sameDay.flatMap(x=>x.files||[]).map(f=>[f.file,f])).values()];
   const ref=!canReadFile()||!sources.length?'':sources.length===1?button('查看依据','history','link',sources[0].file):
     '<details class="taskRefs"><summary>查看依据 · '+sources.length+' 份</summary>'+followFiles(sources)+'</details>';
   if(!text&&!proof)return '';
   return '<div class="msBrief">'+(text?'<div><span>'+(compact?uiIcon('calendar-days'):'')+esc([basis,source].filter(Boolean).join(' · '))+
-    '</span><b>'+esc(summary)+'</b>'+(live?ref:'')+'</div>':'')+(proof?'<div class="msProof">'+esc(proof)+(!live?ref:'')+'</div>':'')+'</div>';
+    '</span><b>'+esc(summary)+'</b>'+(live?ref:'')+'</div>':'')+(proof?'<div class="msProof">'+esc(proof)+(!live?ref:'')+apply+'</div>':'')+'</div>';
 }
 function projectPath(h,compact=false){
   const p=h.project,here=Object.hasOwn(projectPhases,p.phase)?p.phase:'';
@@ -84,25 +88,26 @@ function projectPath(h,compact=false){
       '<span class="msDot">'+(i+1)+'</span><strong>'+label+'</strong>'+(current?'<em>当前</em>':'')+'</button>';
   }).join('');
   return '<section id="milestones" aria-label="项目里程碑"><div class="msHead"><h2>项目里程碑</h2>'+
-    '<span class="msStage">申报环节 · '+stage+(p.status==='迁移待复核'&&!p.registered?'（待核实）':'')+'</span>'+
+    '<span class="msStage">申报环节 · '+stage+(p.pendingStage?'（待核实）':'')+'</span>'+
     (canReadFile()?'<div><button type="button" class="link" id="msHistory">阶段记录</button>'+
       button('全部进展','followLog','link')+
-      (canEdit()?'<button type="button" class="'+(compact?'primary deskAction':'link')+'" id="msEdit">'+(compact?uiIcon('plus',15):'')+'登记进度</button>':'')+'</div>':'')+
+      (canEdit()?'<button type="button" class="'+(compact?'primary deskAction':'link')+'" id="msEdit">调整阶段</button>':'')+'</div>':'')+
     '</div><div class="msTrack" role="group" aria-label="项目阶段">'+track+'</div>'+
     (!here?'<p class="muted">当前阶段待登记，可点选阶段查看办理节点。</p>':'')+
     progressBrief(h,compact)+'<div class="msNodes" aria-live="polite" aria-label="'+esc(here?projectPhases[here]+'办理节点':'办理节点')+'">'+nodeList(h,here,compact)+'</div></section>';
 }
-function progressForm(project){
+function progressForm(project,advice=null){
   if(!canEdit())return;
-  modal('登记项目进度','updateProgress',
+  modal('调整项目阶段','updateProgress',
     '<div class="taskPair"><label>项目阶段<select required name="phase">'+options(Object.entries(projectPhases))+'</select></label>'+
     '<label>申报环节<select required name="stage">'+options(Object.entries(filingStages))+'</select></label></div>'+
     '<label>进展及依据<textarea rows="4" required name="note" maxlength="500" placeholder="写明进展、依据来源和下一步安排"></textarea></label>'+
-    '<p class="muted">保存后更新工作概览，保留原记录。递交、回执和到账仍按凭证单独登记。</p>');
+    '<p class="muted">保存后同步更新工作概览和项目跟进，并保留历史。人工登记优先，后续资料只提供建议。递交、回执和到账仍需凭证。</p>');
   const f=dialog.querySelector('form');
   f.dataset.rev=project.rev;
-  f.elements.phase.value=project.phase;
-  f.elements.stage.value=project.stage;
+  f.elements.phase.value=advice?.phase||project.phase;
+  f.elements.stage.value=advice?.stage||project.stage;
+  if(advice)f.elements.note.value=advice.reason;
 }
 async function progressHistory(h){
   const stamp=generation;
@@ -169,6 +174,7 @@ function bindProjectPath(h){
     if(b)showMilestone(h.milestones.find(n=>n.id===b.dataset.node),h);
   };
   if($('#msHistory'))$('#msHistory').onclick=e=>busy(e.currentTarget,()=>progressHistory(h));
+  if($('#msSuggest'))$('#msSuggest').onclick=()=>progressForm(h.project,h.project.advice);
   if($('#msEdit'))$('#msEdit').onclick=()=>progressForm(h.project);
 }
 

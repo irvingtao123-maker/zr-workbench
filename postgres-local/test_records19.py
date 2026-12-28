@@ -178,6 +178,27 @@ class TwoReviewerPG(TestCase):
                 if stage=='followup':
                     self.assertEqual(set(result[1]),set(map(UUID,[mandate,received,reminder,filed])))
             self.assertEqual(c.execute('select count(*) from desk.project_progress').fetchone()[0],3)
+        # Replay a migrated project with a historical automatic downgrade.
+        with db.connection(home,child) as c:
+            from meeting_flow import PENDING_STAGE_SQL
+            c.execute("begin")
+            c.execute(PENDING_STAGE_SQL)
+            c.execute("insert into desk.account(login,project_id,level) values ('viewer',%s,'reader')",(pid,))
+            c.execute("insert into desk.session values ('viewer','stage-test',now()+interval '1 hour')")
+            c.execute("set local desk.session='stage-test'")
+            self.assertEqual(c.execute("select level from desk.identity()").fetchone(),("reader",))
+            c.execute("update zr.project set status='迁移待复核',phase='s3',stage='followup'")
+            c.execute("insert into desk.project_progress values (%s,4,'s2','preparation','旧自动记录','system_auto')",(pid,))
+            for _ in range(2):
+                project_build.reconcile(c,pid,visible-{UUID(mandate)},dict(rows=[]))
+            self.assertEqual(c.execute("select rev,phase,stage from desk.project_progress order by rev desc limit 1").fetchone(),(5,'s3','followup'))
+            self.assertTrue(c.execute('select desk.pending_stage()').fetchone()[0])
+            self.assertIn('待核实',c.execute("select note from desk.project_progress where rev=5").fetchone()[0])
+            c.execute("insert into desk.project_progress values (%s,6,'s2','preparation','人工调整','operator')",(pid,))
+            project_build.reconcile(c,pid,visible,dict(rows=[]))
+            self.assertFalse(c.execute('select desk.pending_stage()').fetchone()[0])
+            self.assertEqual(c.execute('select max(rev) from desk.project_progress').fetchone()[0],6)
+            c.rollback()
         # This fixture has no claims. Only the separate claims calculator is stubbed.
         with patch.object(practice,'build',return_value=dict(approvedOrigins=[],facts=[],metrics=[])):
             board=client.get('/api/board',headers=second)
