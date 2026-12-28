@@ -189,3 +189,4 @@ node_modules/
 !/postgres-local/entry.js
 !/postgres-local/entry.css
 !/postgres-local/cloud7/login-theme.conf
+!/postgres-local/cloud7/identity.py

@@ -57,10 +57,24 @@ build(){
 init(){
  [[ $db == zr_workbench || $db == zr_parity7 ]] || return 1
  test -s patch/reviewer.sql || return 1
- docker run --rm "${common[@]}" "$image" python -B -c 'from runner import prepare
+ for scope in root child; do
+   docker run --rm "${common[@]}" "$image" python -B -c 'from runner import prepare
+import sys
 class Export:
- def execute(self,q):print(q+";")
-prepare(Export())' >schema.sql
+ def __init__(self,name):self.info=self;self.dbname=name
+ def execute(self,q):
+  if q.startswith("select to_reg"):return self
+  print(q+";")
+ def fetchone(self):return [True]
+prepare(Export("zr_workbench" if sys.argv[1]=="root" else "zr_project_000000000000"))' "$scope" >"$scope.sql"
+ done
+ cp child.sql schema.sql
+ if [[ $db == zr_workbench ]]; then
+   cp root.sql schema.sql
+   if [[ $(pg -Atq -c "select to_regclass('hub.team_owner') is null" </dev/null) == t ]]; then
+     cat patch/team_upgrade.sql root.sql >schema.sql
+   fi
+ fi
  echo 'create table if not exists desk.project_pool(id text primary key,used boolean default false);' >>schema.sql
  # Apply the versioned grant file from this release. Each target must be
  # registered locally and carry the same root project, including unused slots.
@@ -83,7 +97,7 @@ prepare(Export())' >schema.sql
      db=$name
      # docker exec -i must not consume subsequent project names in the loop.
      [[ $(pg -Atq -c "select id from zr.project where status='本地独立项目'" </dev/null) == "$root" ]] || exit 1
-     cat patch/reviewer.sql schema.sql patch/grants.sql | pg -1 -q -v root_project="$root" -f - || exit 1
+     cat patch/reviewer.sql child.sql patch/grants.sql | pg -1 -q -v root_project="$root" -f - || exit 1
    ) || return 1
  done <<<"$children"
 

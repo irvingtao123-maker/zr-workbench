@@ -52,6 +52,7 @@ def simulate_init(root,ops,migration):
     (stage/'patch').mkdir()
     (stage/'patch/reviewer.sql').write_text(migration)
     (stage/'patch/grants.sql').write_text('GRANTS\n')
+    (stage/'child.sql').write_text('CHILD\n')
     (stage/'schema.sql').write_text('SCHEMA\n')
     script = '''set -euo pipefail
 db=$1
@@ -67,7 +68,7 @@ pg(){
  esac
 }
 '''
-    guard=ops.split('init(){\n',1)[1].split(' docker run --rm',1)[0]
+    guard=ops.split('init(){\n',1)[1].split(' for scope in root child;',1)[0]
     loop=ops.split(' test -s patch/grants.sql',1)[1].split(' run runner.py once',1)[0]
     script+='init(){\n'+guard+' test -s patch/grants.sql'+loop+' echo done\n}\ninit\n'
     require(all(token not in script for token in ('docker run','docker exec -i -u','psql ','source ',
@@ -133,7 +134,7 @@ def rebuild(stage,files):
     result={str(path.relative_to(patch)):path.read_bytes() for path in patch.rglob('*') if path.is_file()}
     require(set(result)==set(manifest['files'])|{'package-sources.json'},'发布文件与清单不一致')
     require(set(manifest['files'])==set(COMMON+BUILD+UI+tuple(frontend_sources())+tuple(ADAPTERS))|
-            {'minute_prompt.py','blank.sql','grants.sql','reviewer.sql','model.py','runner.py',
+            {'team_upgrade.sql','minute_prompt.py','blank.sql','grants.sql','reviewer.sql','model.py','runner.py',
              'minute_client.py','cloud_smoke.py','compare7.py','replay7.py'},'发布边界异常')
     for name,entry in manifest['files'].items():
         require(entry['sha256']==digest(patch,name),'文件内容不符 '+name)

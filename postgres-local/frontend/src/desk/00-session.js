@@ -49,7 +49,7 @@ const pass=input('password','新密码 · 至少 12 个字符','password','requi
 const account=input('login','账号','text','required pattern="[a-z][a-z0-9_]{2,31}" autocomplete="username" placeholder="3 至 32 位小写字母、数字或下划线"');
 const deskPrefix=location.pathname.match(/^\/(workbench|project-desk)(?:\/|$)/)?.[0].replace(/\/$/,'')||'';
 const themedLogin=location.origin+deskPrefix==='https://localhost:19200/project-desk'||
-  location.origin+deskPrefix==='https://8.160.173.196:18436/workbench';
+  location.origin+deskPrefix==='https://8.160.173.196/workbench';
 const entry=location.pathname.slice(deskPrefix.length);
 const adminEntry=entry==='/admin',passwordEntry=adminEntry||entry==='/local';
 let authEpoch=0;
@@ -83,8 +83,8 @@ function cloudNotice(title,message,retry='使用云盘账号登录'){
   document.title=title+' · 中融信托';
   app.innerHTML='<section class="login card" aria-live="polite"><small>中融信托　/　项目工作台</small><h1>'+esc(title)+'</h1><p>'+esc(displayTerm(message))+'</p>'+
     (retry?button(retry,'loginCloud','primary'):'')+
-    (retry&&location.host==='localhost:19200'?button('忘记密码','teamRecover','link'):'')+
-    (location.host==='localhost:19200'?'':'<div class="authLinks"><a href="'+deskPrefix+'/local">本地成员登录</a></div>')+'</section>';
+    (retry&&themedLogin?button('忘记密码','teamRecover','link'):'')+
+    (themedLogin?'':'<div class="authLinks"><a href="'+deskPrefix+'/local">本地成员登录</a></div>')+'</section>';
 }
 function releaseSession(){
   if(!token)return;

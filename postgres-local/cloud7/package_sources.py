@@ -13,7 +13,7 @@ desk/04-follow.js desk/05-lists-reviews.js desk/06-actions.js desk/07-archives.j
 desk/08-verification.js desk/09-trace.js desk/10-cloud.js desk/11-amounts.js
 desk/12-entry-filing.js desk/13-origins.js desk/14-live.js""".split())
 TOOLS = tuple('cloud7/'+name for name in """
-build.py login-theme.conf local-preview.py package_sources.py reproduce.py grants.sql reviewer.sql web.py
+build.py identity.py login-theme.conf local-preview.py package_sources.py reproduce.py grants.sql reviewer.sql web.py
 model.py runner.py minute_client.py smoke.py parity.py replay.py
 ops.sh pool.sh activate.sh release.sh stage.sh revert.sh model.sh""".split())
 NODE_TESTS = tuple('frontend/test/'+name+'.test.mjs' for name in
@@ -30,8 +30,12 @@ asset_depth liquidation8""".split())
 # sources used by the overlay are compared read-only to avoid silently clobbering customizations.
 READ_ONLY = {'live_evidence.py','desk_queue.py','bulk.py','probe8.py','public_cn.py','regional8.py',
              'asset_depth.py','liquidation8.py','case_jobs.py','center_worker.py','local_project.py'}
-LOCAL = ('schema_release.py','release_manifest.py','team_write.sql','team_visibility.sql','team_reader_scope.sql','team_roles.sql','team_admin.sql','team_labels.sql','team_handlers.sql','team_owner.sql','cloud_archive.py','cloud_source.py','cloud_api.py','delivery_sink.py','retention.py','local_recovery.py','team_accounts.py','team_directory.py','team_access.sql','team_bind.py','cloud_reader.py','hub_sync.py','cloud_oidc.py','project_runner.py','ops_watch.py','disaster.py','disaster_db.py')
+LOCAL = ('schema_release.py','release_manifest.py','team_write.sql','team_visibility.sql','team_reader_scope.sql','team_roles.sql','team_admin.sql','team_labels.sql','team_handlers.sql','team_owner.sql','cloud_archive.py','cloud_source.py','cloud_api.py','delivery_sink.py','retention.py','local_recovery.py','team_access.sql','team_bind.py','cloud_reader.py','project_runner.py','ops_watch.py','disaster.py','disaster_db.py')
 ADAPTERS = {
+    'hub_sync.py': '云端身份与网关',
+    'team_directory.py': '云端身份与网关',
+    'team_accounts.py': '云端身份与网关',
+    'cloud_oidc.py': '云端身份与网关',
     'case_store.py': '隔离验收库名',
     'case_jobs.py': '图像缓存和独立提取账号',
     'center_worker.py': '图像缓存',

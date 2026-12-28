@@ -1,5 +1,6 @@
 """Build a Linux overlay in a new directory. Never connect to a project or deploy."""
 import ast
+import identity
 import json
 from pathlib import Path
 import subprocess
@@ -22,6 +23,8 @@ def once(text, old, new):
 def adapt(name):
     """Only the listed environment boundaries can diverge from the preview."""
     s = get(name)
+    if name in ('cloud_oidc.py','team_accounts.py','team_directory.py','hub_sync.py'):
+        return identity.adapt_identity(name,s,once)
     if name=='case_store.py':
         return once(s, "if db!='zr_workbench'", "if db not in ('zr_workbench','zr_parity7')")
     if name=='case_jobs.py':
@@ -46,10 +49,13 @@ def adapt(name):
         return once(s,'return request_events(deepseek_local.answer,body,retry)','return minute_client.extract(body,retry)')
     if name=='desk_http.py':
         s = once(s,"not in (host,'localhost:19200')","!=host")
+        s=once(s,"request.host=='localhost:19200'\n","request.host==host\n")
         return once(s,"cloud_oidc.ORIGIN if request.host=='localhost:19200' else 'http://'+host","'https://'+host")
     if name=='service.py':
-        s = once(s,"host='127.0.0.1:19312'","host=os.environ.get('ZR_DESK_HOST','8.160.173.196:18436')")
-        return s[:s.index("if __name__=='__main__':")]+"""import unified
+        s = once(s,"host='127.0.0.1:19312'","host=os.environ.get('ZR_DESK_HOST','8.160.173.196')")
+        s=once(s,"cloud_oidc.ORIGIN+'/project-desk/'","cloud_oidc.WORKBENCH+'/'")
+        return s[:s.index("if __name__=='__main__':")]+"""import unified,team_accounts
+team_accounts.install(app,one,field,audit)
 unified.install(app,field)
 if __name__=='__main__':
     serve(app,host='0.0.0.0',port=19312,threads=5,max_request_body_size=54*1024**2,channel_timeout=30)
@@ -120,6 +126,7 @@ def build(out):
     s = get('minutes_ai.py')
     prompt = 'import re,json\n'+'\n'.join(l for l in s.splitlines() if l.startswith(('DATE=','BLOCK=','KIND=')))
     write('minute_prompt.py',prompt+'\n'+s[s.index('def prompt'):s.index('def relevant')],'共享提示词')
+    write('team_upgrade.sql',identity.team_sql(get),'主库团队权限')
     write('blank.sql',blank_sql(),'空库初始化')
     for name in ('grants.sql','reviewer.sql'):
         write(name,get('cloud7/'+name),'cloud7/'+name)

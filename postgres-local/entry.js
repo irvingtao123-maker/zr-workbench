@@ -3,7 +3,7 @@
   const params = new URLSearchParams(location.search);
   const target = new Map([
     ['https://localhost:19200', ['zr-local-pg', '/project-desk']],
-    ['https://8.160.173.196:18436', ['zr-phase6-pg', '/workbench']]
+    ['https://8.160.173.196', ['zr-phase6-pg', '/workbench']]
   ]).get(location.origin);
   if (!target || params.get('client_id') !== target[0] ||
       params.get('redirect_uri') !== location.origin + target[1] + '/oidc/callback') return;
@@ -47,13 +47,7 @@
       link.href = target[1] + '/recover';
       link.className = 'desk-recover';
       link.textContent = '忘记密码？';
-      // A cloud project can still be on legacy accounts during a rolling upgrade.
-      if (target[1] === '/project-desk') form.append(link);
-      else {
-        link.href = target[1] + '/local';
-        link.textContent = '其他登录方式';
-        form.append(link);
-      }
+      form.append(link);
       document.documentElement.classList.add('desk-signin');
     }
   }

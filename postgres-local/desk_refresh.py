@@ -123,7 +123,9 @@ def queue_assignment(c,pid,f,kind,title):
 def sync(c,pid,visible):
     from practice import KINDS as parents
     operators={x[0] for x in c.execute("select login from desk.account where enabled and level='operator' and project_id=%s",(pid,))}
-    if c.info.dbname=='zr_workbench' and c.execute("select to_regprocedure('hub.project_member()')").fetchone()[0]:
+    if c.info.dbname=='zr_workbench' and c.execute("select to_regprocedure('desk.active_lawyers(uuid)')").fetchone()[0]:
+        operators.update(x[0] for x in c.execute('select desk.active_lawyers(%s)',(pid,)))
+    elif c.info.dbname=='zr_workbench' and c.execute("select to_regprocedure('hub.project_member()')").fetchone()[0]:
         operators.update(x[0] for x in c.execute('''select a.login from hub.team t
             join lateral hub.cloud_account(t.subject) a using(project_id,login,level)
             where t.project_id=%s and a.level='lawyer' ''',(pid,)))
