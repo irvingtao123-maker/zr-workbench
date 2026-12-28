@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-UI = ('desk.html', 'desk.js', 'cloud.js', 'desk.css', 'flow.js', 'practice.js')
+UI = ('entry.css','entry.js','desk.html', 'desk.js', 'cloud.js', 'desk.css', 'flow.js', 'practice.js')
 GENERATED = ('desk.js','cloud.js')
 FRONTEND = tuple('frontend/src/'+name for name in """
 archive-plan.ts archive.ts cloud/00-queue.js cloud/01-detail.js cloud/02-actions.js
@@ -13,7 +13,7 @@ desk/04-follow.js desk/05-lists-reviews.js desk/06-actions.js desk/07-archives.j
 desk/08-verification.js desk/09-trace.js desk/10-cloud.js desk/11-amounts.js
 desk/12-entry-filing.js desk/13-origins.js desk/14-live.js""".split())
 TOOLS = tuple('cloud7/'+name for name in """
-build.py local-preview.py package_sources.py reproduce.py grants.sql reviewer.sql web.py
+build.py login-theme.conf local-preview.py package_sources.py reproduce.py grants.sql reviewer.sql web.py
 model.py runner.py minute_client.py smoke.py parity.py replay.py
 ops.sh pool.sh activate.sh release.sh stage.sh revert.sh model.sh""".split())
 NODE_TESTS = tuple('frontend/test/'+name+'.test.mjs' for name in
@@ -30,7 +30,7 @@ asset_depth liquidation8""".split())
 # sources used by the overlay are compared read-only to avoid silently clobbering customizations.
 READ_ONLY = {'live_evidence.py','desk_queue.py','bulk.py','probe8.py','public_cn.py','regional8.py',
              'asset_depth.py','liquidation8.py','case_jobs.py','center_worker.py','local_project.py'}
-LOCAL = ('entry.css','entry.js','schema_release.py','release_manifest.py','team_write.sql','team_visibility.sql','team_reader_scope.sql','team_roles.sql','team_admin.sql','team_labels.sql','team_handlers.sql','team_owner.sql','cloud_archive.py','cloud_source.py','cloud_api.py','delivery_sink.py','retention.py','local_recovery.py','team_accounts.py','team_directory.py','team_access.sql','team_bind.py','cloud_reader.py','hub_sync.py','cloud_oidc.py','project_runner.py','ops_watch.py','disaster.py','disaster_db.py')
+LOCAL = ('schema_release.py','release_manifest.py','team_write.sql','team_visibility.sql','team_reader_scope.sql','team_roles.sql','team_admin.sql','team_labels.sql','team_handlers.sql','team_owner.sql','cloud_archive.py','cloud_source.py','cloud_api.py','delivery_sink.py','retention.py','local_recovery.py','team_accounts.py','team_directory.py','team_access.sql','team_bind.py','cloud_reader.py','hub_sync.py','cloud_oidc.py','project_runner.py','ops_watch.py','disaster.py','disaster_db.py')
 ADAPTERS = {
     'case_store.py': '隔离验收库名',
     'case_jobs.py': '图像缓存和独立提取账号',

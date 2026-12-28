@@ -1,8 +1,12 @@
 // Presentation only. OpenCloud owns both inputs, submission, validation and the OIDC flow.
 (() => {
   const params = new URLSearchParams(location.search);
-  if (location.origin !== 'https://localhost:19200' || params.get('client_id') !== 'zr-local-pg' ||
-      params.get('redirect_uri') !== location.origin + '/project-desk/oidc/callback') return;
+  const target = new Map([
+    ['https://localhost:19200', ['zr-local-pg', '/project-desk']],
+    ['https://8.160.173.196:18436', ['zr-phase6-pg', '/workbench']]
+  ]).get(location.origin);
+  if (!target || params.get('client_id') !== target[0] ||
+      params.get('redirect_uri') !== location.origin + target[1] + '/oidc/callback') return;
   function decorate() {
     const form = document.querySelector('.oc-login-form');
     const password = form?.querySelector('#oc-login-password');
@@ -40,10 +44,16 @@
       };
       password.parentElement.append(eye);
       const link = document.createElement('a');
-      link.href = '/project-desk/recover';
+      link.href = target[1] + '/recover';
       link.className = 'desk-recover';
       link.textContent = '忘记密码？';
-      form.append(link);
+      // A cloud project can still be on legacy accounts during a rolling upgrade.
+      if (target[1] === '/project-desk') form.append(link);
+      else {
+        link.href = target[1] + '/local';
+        link.textContent = '其他登录方式';
+        form.append(link);
+      }
       document.documentElement.classList.add('desk-signin');
     }
   }

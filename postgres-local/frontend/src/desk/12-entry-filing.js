@@ -1,6 +1,6 @@
 async function finishCloudLogin(){
   if(entry==='/recover'&&location.host==='localhost:19200'){signIn();return showRecovery()}
-  if(entry==='/signed-out'&&location.host==='localhost:19200'){
+  if(entry==='/signed-out'&&themedLogin){
     sessionStorage.setItem('zr-reauth','1');
     return enterCloud();
   }

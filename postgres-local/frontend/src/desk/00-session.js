@@ -48,6 +48,8 @@ const input=(name,label,type='text',props='required')=>'<label>'+label+'<input n
 const pass=input('password','新密码 · 至少 12 个字符','password','required minlength="12" maxlength="128" autocomplete="new-password"');
 const account=input('login','账号','text','required pattern="[a-z][a-z0-9_]{2,31}" autocomplete="username" placeholder="3 至 32 位小写字母、数字或下划线"');
 const deskPrefix=location.pathname.match(/^\/(workbench|project-desk)(?:\/|$)/)?.[0].replace(/\/$/,'')||'';
+const themedLogin=location.origin+deskPrefix==='https://localhost:19200/project-desk'||
+  location.origin+deskPrefix==='https://8.160.173.196:18436/workbench';
 const entry=location.pathname.slice(deskPrefix.length);
 const adminEntry=entry==='/admin',passwordEntry=adminEntry||entry==='/local';
 let authEpoch=0;
@@ -107,7 +109,7 @@ async function explicitLogout(confirmed=null){
         signIn();cloudNotice('正在退出','正在结束云盘登录会话，请稍候。','');
         const reply=await fetch(target,{credentials:'same-origin',redirect:'follow',cache:'no-store',signal:AbortSignal.timeout(10000)});
         if(!reply.ok)throw Error('云盘注销未确认');
-        if(location.host==='localhost:19200')return enterCloud();
+        if(themedLogin)return enterCloud();
         cloudNotice('已退出','工作台和云盘已退出，请重新登录。','再次登录');return
       }
       signIn();cloudNotice('已退出工作台','云盘注销尚未确认，请通过云盘账号菜单退出后再登录。','再次登录');return;
