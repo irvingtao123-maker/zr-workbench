@@ -14,7 +14,7 @@ def build(data,template=None):
     normal.font.name='Calibri'
     normal.font.size=Pt(10.5)
     normal.element.rPr.rFonts.set(qn('w:eastAsia'),'宋体') if normal.element.rPr.rFonts is not None else None
-    doc.sections[0].footer.paragraphs[0].text='中融信托   /   内部核对草稿   ·   未递交'
+    doc.sections[0].footer.paragraphs[0].text='申报材料   /   内部核对草稿   ·   未递交'
     doc.add_heading('债权申报金额说明书',0)
     doc.add_paragraph('内部核对草稿　｜　'+str(datetime.date.today())+'　｜　人民币元')
     doc.add_paragraph('申报人及签章、受理机构、案号、递交日期均须按正式材料核定。此件不替代签署原件、申报回执或审查结论。')
@@ -23,7 +23,7 @@ def build(data,template=None):
     for label,k in [('说明书正文','declared'),('表一逐笔合计','amount'),('表二本金','principal'),('表二利息','interest'),('表二列示诉讼费','fee'),('表二分项合计','components'),('正文减表一','gap'),('表一减表二','line_gap'),('参考底稿逐笔重算利息','recalc'),('本金加重算利息及费用（待核）','calculated')]:
         a,b=table.add_row().cells;a.text=label;b.text=f"{t[k]:,.2f}" if t[k]!=None else '待核'
     doc.add_heading('二、计算依据与待核事项',1)
-    doc.add_paragraph('按计息底稿各自列示的本金、年率和日期差，按 365 天折算，逐笔四舍五入到分。各表作为并列参考，仅汇总一次。到期后计息、截止日及费用的依据须另行核实。费用横线保留，仅在合计时按零参与运算。')
+    doc.add_paragraph('按各笔计息底稿列示的本金、年率、日期差与年基数折算，逐笔四舍五入到分。各表作为并列参考，仅汇总一次。到期后计息、截止日及费用的依据须另行核实。费用横线保留，仅在合计时按零参与运算。')
     for r in lines:
         if '说明书与底稿起息日不同' in r['flags']:
             doc.add_paragraph(f"第 {r['seq']} 笔　说明书 {r['period']}，底稿起息 {r['checks'][0]['start']}。若仅按说明书期间试算，利息 {r['alternative']:,.2f} 元，与原列相差 {r['alternative_gap']:,.2f} 元。受让前权益范围待核。")

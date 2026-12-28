@@ -8,6 +8,12 @@ import cloud_oidc
 from schema_release import expected, verify_permissions
 
 
+def team_member(app,one):
+    return bool(app.config.get('TEAM_ACCOUNTS') and g.cloud and not g.get('shadow')
+                and g.user['level'] in ('lawyer','operator') and request.endpoint!='logout'
+                and g.c.info.dbname=='zr_workbench' and one('select hub.project_member() ok')['ok'])
+
+
 def install(app,db,one,get_host):
     @app.before_request
     def before():
@@ -38,6 +44,7 @@ def install(app,db,one,get_host):
             if not isinstance(g.body,dict):abort(400)
         if request.endpoint=='health':return
         g.c=db()
+        if request.endpoint=='team_recover' and app.config.get('TEAM_ACCOUNTS'):return
         if request.path in ['/api/login','/api/admin/login','/api/setup','/api/opencloud/session','/api/opencloud/ready']:return
         token=request.headers.get('Authorization','')
         if not re.fullmatch('Bearer [A-Za-z0-9_-]{43}',token):abort(401)
@@ -50,12 +57,26 @@ def install(app,db,one,get_host):
         if one("select * from desk.identity()")!=g.user:abort(401)
         g.cloud=one('select hub.is_cloud(%s) as value',(g.user['login'],))['value']
         if g.cloud and request.endpoint!='logout':cloud_oidc.require_current(one)
-        if not one('update desk.session set touched=now() where digest=%s returning login',(g.digest,)):abort(401)
+        if (g.cloud and g.user['level']=='reader' and request.method not in ('GET','HEAD')
+                and request.endpoint not in ('logout','team_display','team_password')):abort(403)
+        # Concurrent read requests hold compatible locks. A logout or revocation
+        # must still wait for the in-flight request to finish, and vice versa.
+        if not one('select login from desk.session where digest=%s for key share',(g.digest,)):abort(401)
+        if one('select * from desk.identity()')!=g.user:abort(401)
+        g.touch_session=True
         g.p=g.user['project_id']
         g.name=g.user['login']
+        # SSO and the current OpenCloud grant were checked above. Never accept
+        # capability flags from the browser or inherit them across databases.
+        g.team_work=team_member(app,one)
+        g.team_owner=bool(g.team_work and g.user['level']=='operator' and request.host=='localhost:19200'
+                          and one('select hub.is_team_owner() ok')['ok'])
         if app.config.get('UNIFIED_LOCAL'):
             import unified
             unified.route(db,one)
+            g.directory_admin=bool(app.config.get('TEAM_ACCOUNTS') and not g.get('shadow') and g.user['level']=='admin')
+        if request.endpoint in ('upload','finish_transfer') and request.headers.get('X-Desk-Local-Minutes')=='1':
+            one("select set_config('desk.skip_minutes','1',true)")
         if g.user['level']=='guest' and request.endpoint not in {'home','logout','change_password','shares','read_share'}:abort(403)
 
     @app.after_request
@@ -65,10 +86,19 @@ def install(app,db,one,get_host):
             'Content-Security-Policy':"default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
         if g.get('c') and (res.status_code<400 or g.get('failed_login')):
             try:
+                if g.get('touch_session'):
+                    conn=g.get('primary') or g.c
+                    # One heartbeat per session is enough. Keep the authorization
+                    # locks above, but don't queue 11 readers on the same write.
+                    conn.execute("""update desk.session set touched=greatest(touched,clock_timestamp())
+                        where digest in (select digest from desk.session where digest=%s
+                        and touched < clock_timestamp()-interval '10 seconds'
+                        for no key update skip locked)""",(g.digest,))
                 if g.get('shadow'):
                     g.c.execute("delete from desk.session where digest=%s",(g.shadow,))
-                    g.primary.commit()
+                # Keep primary account/session/grant locks until child writes are durable.
                 g.c.commit()
+                if g.get('shadow'):g.primary.commit()
             except psycopg.Error:
                 g.error_class='CommitFailed'
                 try:g.c.rollback()
@@ -93,6 +123,14 @@ def install(app,db,one,get_host):
         code=e.code if isinstance(e,HTTPException) else 503
         if code==503:g.error_class=type(e).__name__
         msg={400:'请检查输入',401:'登录失效，请重新登录',403:'没有操作权限',404:'未找到记录',409:'记录已变更，请刷新再试',429:'尝试过多，请 5 分钟后再试'}
+        if isinstance(e,(psycopg.errors.LockNotAvailable,psycopg.errors.QueryCanceled)) and request.method=='GET':
+            return jsonify(error='项目正在更新，请稍后刷新'),503,{'Retry-After':'1'}
+        if isinstance(e,psycopg.errors.LockNotAvailable):
+            if request.path in ('/api/upload','/api/login','/api/admin/login') and not g.get('failed_login'):
+                # No retries on a lost reply, uncertain commit, or invalid password.
+                for conn in (g.get('c'),g.get('primary')):
+                    if conn is not None:conn.rollback()
+                return jsonify(error='项目忙，请稍后重试'),503,{'Retry-After':'1','X-Desk-Retry':'lock-rollback'}
         return jsonify(error=e.description if isinstance(e,HTTPException) and any('\u4e00'<=c<='\u9fff' for c in str(e.description)) else msg.get(code,'请求未完成，请稍后重试')),code
 
 

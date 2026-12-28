@@ -3,21 +3,30 @@
 function cloudAnalysisLabel(policy){
  return displayTerm(({'本地处理':'仅在本机核对','等待脱敏判读':'等待分析','无金额':'未发现金额'})[policy]||policy||'—');
 }
-function projectLink(){return user?.cloud
-   ? 'https://localhost:19200/workbench-api/login?sso=1&amp;return=%2Fworkbench%2F%3Fview%3Dproject-files%26project%3DZR-TRUST'
-   : 'https://localhost:19200/workbench/?view=project-files&amp;project=ZR-TRUST';
+function refreshDrive(access){
+ if(!user)return;
+ user.cloudBound=!!user.cloud&&!user.independent&&access?.cloudBound===true;
+ user.cloudRoot=user.cloudBound?access.cloudRoot:null;
+}
+function projectBound(){
+ return !!user?.cloud&&user.cloudBound===true&&!user.independent&&location.protocol==='https:';
+}
+function projectLink(){
+ const id=user?.cloudRoot;
+ if(!projectBound()||typeof id!=='string'||id.length>512||!/^[A-Za-z0-9_$:.~-]+(?:![A-Za-z0-9_$:.~-]+)?$/.test(id)||id.split('!').some(s=>['.','..'].includes(s)))return '';
+ return '/f/'+encodeURIComponent(id);
 }
 function cloudQueue(tasks){
  const projectUrl=projectLink();
  const rows=tasks;
  const number=tasks.reduce((sum,j)=>sum+(j.summary.count||0),0);
  return '<section class="card cloudQueue"><div class="row"><h2>云盘新增案卷</h2>'+
-  '<a href="'+projectUrl+'" target="_blank" rel="noreferrer noopener">打开云盘项目资料 ↗</a></div>'+
+  (projectUrl?'<a href="'+projectUrl+'" target="_blank" rel="noreferrer noopener">打开项目云盘 ↗</a>':'')+'</div>'+
   (rows.length?'<p><b>'+rows.length+' 份 · '+number+' 条金额线索</b>　仅列当前版本。申报行优先显示人工意见，未核验的金额显示系统提示。处理意见不改变申报合计。</p>'+
   '<div class="row listTools"><input type="search" aria-label="搜索新增案卷" id="ocFind" placeholder="文件、文种或 #申报序号">'+
   '<select aria-label="筛选新增案卷" id="ocStatus"><option value="">全部进度</option><option value="action">需处理或重试</option><option value="matched">有关联线索</option><option value="remaining">尚有未填意见的金额</option><option value="pending">待律师复核</option><option value="returned">待补证或已退回</option><option value="done">已完成识别</option></select></div>'+
   '<div id="ocFound"></div>':
-  '<p class="muted">暂无可见的新增案卷。上传到「中融信托」项目目录后，处理进度会在这里显示。</p>')+'</section>';
+  '<p class="muted">暂无可见的新增案卷。上传到已绑定的项目目录后，处理进度会在这里显示。</p>')+'</section>';
 }
 const cloudClaimLines=j=>j.effective??j.summary.possible??[];
 function bindCloudQueue(jobs){
@@ -46,9 +55,11 @@ function bindCloudQueue(jobs){
  };
  search.oninput=filter.onchange=draw;draw();
 }
+function cloudReviewMode(last){
+ return (user.level==='lawyer'||user.teamWork===true)&&!!last&&last.actor!==user.login&&['建议关联','待补证','建议排除'].includes(last.decision);
+}
 function cloudMayAct(last){
- if(user.level==='lawyer')return !!last&&last.actor!==user.login&&['建议关联','待补证','建议排除'].includes(last.decision);
- return canEdit()&&(!last||['复核退回','待补证'].includes(last.decision));
+ return cloudReviewMode(last)||canEdit()&&(!last||['复核退回','待补证'].includes(last.decision));
 }
 function cloudPoint(a,doc){
  const id=doc.id+'/'+a.idx, d=a.match, review=a.review,last=a.reviews[0];
@@ -67,7 +78,7 @@ function cloudPoint(a,doc){
   (a.checks.length?'<p class="warn">'+esc(displayTerm(a.checks.join(' · ')))+'</p>':'')+
   (review?'<p>核查建议　'+esc([review.kind,review.link,review.next,review.risk].join(' · '))+'</p>':'')+
   '<div class="row">'+button('查同产品同金额','ocPeers','',id)+
-   (doc.editable&&hasRole?button(user.level==='lawyer'?'律师复核':'填写处理意见','ocEdit','',id):'')+'</div>'+
+   (doc.editable&&hasRole?button(cloudReviewMode(last)?'复核':'填写处理意见','ocEdit','',id):'')+'</div>'+
   '<div class="cloudRelated"></div>'+
   (last?'<details><summary>核验记录 · '+a.reviews.length+' 条</summary>'+a.reviews.map(x=>
     '<p>'+esc(x.time)+'　'+esc(displayTerm(x.actor))+'　'+esc(x.decision)+(x.seq?'　#'+x.seq:'')+'<br>'+esc(x.reason)+'</p>').join('')+'</details>':'')+

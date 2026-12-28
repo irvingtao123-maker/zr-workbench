@@ -64,3 +64,20 @@ export function mount(el:HTMLElement, source:Source, api:ArchiveApi) {
   app.mount(el)
   return () => app.unmount()
 }
+
+import { Menu, MenuButton, MenuItems, MenuItem } from '@headlessui/vue'
+
+export function profile(el:HTMLElement, name:string, role:string, links:string[][], run:(action:string,id:string)=>void){
+  const app=createApp({render:()=>h(Menu,{as:'div',class:'person'},()=>[
+    h(MenuButton,{class:'personToggle','aria-label':'个人菜单 · '+name},()=>[
+      h('span',{class:'monogram','aria-hidden':true},name[0]),h('span',{id:'teamName'},name),
+      h('svg',{width:14,height:14,viewBox:'0 0 16 16','aria-hidden':'true'},[h('path',{d:'M3 6l5 5 5-5',stroke:'currentColor',fill:'none','stroke-width':1.6})])]),
+    h(MenuItems,{class:'personList'},()=>[
+      h('div',{class:'personCaption'},[h('b',name),h('small',role)]),
+      ...links.map(([title,action,id])=>h(MenuItem as import('vue').Component,{as:'template',key:action},
+        {default:({active}:{active:boolean})=>h('button',{type:'button',class:{highlight:active},onClick:()=>run(action,id||'')},title)}))
+    ])
+  ])})
+  app.mount(el)
+  return ()=>app.unmount()
+}

@@ -47,10 +47,12 @@ def managed_check(crumbs,fid):
         pol=m._policy(db,pid,fid)
         require(not pol or pol['visibility']=='internal')
     if plan['subject'] is not None:
-        u=db.execute("select id,role,status from biz_users where id=? and status='active' and role='admin'",(plan['subject'],)).fetchone()
+        u=db.execute("select id,role,status from biz_users where id=? and status='active' and role in ('admin','lawyer')",(plan['subject'],)).fetchone()
         require(u and u['id']!=scope[3])
         projects=m.business._projects(db,dict(u),pid)
-        require(projects and not projects[0]['archived'] and projects[0]['access']=='manager')
+        require(projects and not projects[0]['archived'])
+        access=(u['role'],projects[0]['access'])
+        require(access==('admin','manager') or access==('lawyer','editor'))
 
 
 

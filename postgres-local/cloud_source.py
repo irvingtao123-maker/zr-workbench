@@ -36,7 +36,7 @@ def verify():
         if plan['archive'] and projects:
             require(not projects[0]['archived'] and m._visible(user,pol))
             if u['id']==plan['subject']:
-                manager=u['role']=='admin' and projects[0]['access']=='manager'
+                manager=(u['role'],projects[0]['access']) in (('admin','manager'),('lawyer','editor'))
             continue
         if projects and not projects[0]['archived'] and m._visible(user,pol):
             if projects[0]['access'] in ('manager','editor'):return

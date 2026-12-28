@@ -1,0 +1,30 @@
+html.desk-signin body {margin:0;font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#142f41}
+.desk-signin #root .oc-login-bg {display:grid;place-items:center;min-height:100dvh;height:auto;padding:26px 18px;box-sizing:border-box;background:radial-gradient(ellipse at 50% 0,#e1f1ee,transparent 62%),#f4f7fa}
+.desk-signin #root :is(.oc-footer-message,.oc-logo-container,.oc-login-bg-icon){display:none}
+.desk-signin #root .oc-login-bg div:has(.oc-card){display:contents}
+.desk-signin #root .oc-card{width:min(416px,100%);min-width:0;box-sizing:border-box;margin:0;padding:40px;box-shadow:0 16px 48px #1931480d,0 2px 6px #19314805;border:1px solid #dfe8eb;border-radius:18px;background:white;text-align:left}
+.desk-signin #root .oc-card-body{padding:0;margin:0}
+.desk-signin #root .oc-card-body:before{content:"中融信托";display:flex;align-items:center;height:30px;padding-left:39px;font-size:17px;font-weight:600;letter-spacing:1px;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23153142' d='M2 20l14 7 14-7v5l-14 7-14-7z'/%3E%3Cpath fill='%23047a72' d='M2 12l14 7 14-7v5l-14 7-14-7z'/%3E%3Cpath fill='%2329ad9b' d='M2 8l14-7 14 7-14 7z'/%3E%3C/svg%3E") left center/29px no-repeat}
+.desk-signin #root h1{font-family:inherit;font-size:25px;font-weight:600;line-height:1.4;color:#142f41;text-align:left;margin:28px 0 24px}
+.desk-signin #root .oc-login-form{display:grid;gap:20px;margin:0;padding:0;width:100%}
+.desk-signin #root .oc-login-form>div{position:relative;margin:0;padding:0}
+.desk-signin #root .oc-label{display:block;text-align:left;font:500 14px/22px system-ui;color:#243d4b;margin:0 0 7px}
+.desk-signin #root .oc-input{box-sizing:border-box;font:inherit;color:#142f41;border:1px solid #c9d6de;border-radius:8px;background:#fff;margin:0;width:100%;height:46px;padding:0 13px}
+.desk-signin #root #oc-login-password{padding-right:64px}
+.desk-signin #root .oc-input:focus{outline:3px solid #0b897522;border-color:#00796e}
+.desk-signin #root .oc-input::placeholder{color:#778895;font-size:14px}
+.desk-signin #root .oc-login-form button[type=submit]{width:100%;height:46px;background:#076e63;color:white;font:600 16px/1.4 system-ui;border-radius:8px;box-shadow:none;margin:6px 0 0}
+.desk-signin #root .oc-login-form button[type=submit]:hover{background:#065e55}
+.desk-signin #root .desk-eye,.desk-signin #root .desk-recover{font:500 14px/22px system-ui;color:#006f64;cursor:pointer;background:none;border:0;justify-self:center;text-decoration:none}
+.desk-signin #root .desk-eye{position:absolute;right:3px;bottom:2px;height:42px;padding:0 12px}
+.desk-signin #root .desk-recover:hover{text-decoration:underline}
+.desk-signin #root :is(button,a):focus-visible{outline:3px solid #32988c;outline-offset:2px}
+@media(max-width:470px),(max-height:600px){.desk-signin #root .oc-card{padding:26px}.desk-signin #root h1{margin:18px 0}}
+/* Native theme uses important declarations for primary actions and mobile widths. */
+.desk-signin #root .oc-login-bg{grid-template-columns:minmax(0,1fr);width:100%!important}
+.desk-signin #root .oc-card{width:min(416px,100%)!important;min-width:0!important;max-width:100%!important}
+.desk-signin #root .oc-card-body,.desk-signin #root .oc-login-form{min-width:0!important;max-width:100%!important}
+.desk-signin #root .oc-login-form button[type=submit]{background:#076e63!important;color:white!important;border-radius:8px!important;margin:6px 0 0!important}
+.desk-signin #root .oc-login-form button[type=submit]:hover{background:#065e55!important}
+.desk-signin #root .oc-login-form button[type=submit]:disabled{opacity:.65}
+.desk-signin #root .desk-error{color:#b53b2c!important;font-size:14px;line-height:1.5}

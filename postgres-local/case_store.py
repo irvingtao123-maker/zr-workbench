@@ -129,6 +129,25 @@ def expire(db):
             with locked(p):
                 if time.time()-p.stat().st_mtime>7*86400:shutil.rmtree(p)
 
+def cached_receipt(one,pid,m):
+    """Serialize with archive/replace. A surviving alias cannot revive this path."""
+    one("select pg_advisory_xact_lock(hashtextextended(%s,0))",('claims'+str(pid),))
+    path=m.get('delivered') if m['prior'] else m['path']
+    if not path or not m.get('sha'):abort(409,'旧回执缺少内容校验，请重新选择原件')
+    if one("select 1 from desk.removal where project_id=%s and path=%s and desired<>'恢复'",(pid,path)):
+        abort(409,'同路径案卷在回收站，请先恢复或改名')
+    row=one("""select coalesce(d.state,'已同步') as state
+      from zr.version v left join desk.delivery d
+        on (d.project_id,d.file,d.path)=(v.project_id,v.id,%s)
+      where (v.project_id,v.id,v.sha256,v.size_bytes)=(%s,%s,%s,%s)
+        and (d.file is not null or exists(select from zr.location l
+          where (l.project_id,l.file,l.path,l.space)=(v.project_id,v.id,%s,'本地案卷')))
+        and v.prior is not distinct from coalesce(%s::uuid,v.prior)
+        and not exists(select from zr.version n where n.prior=v.id)""",
+        (path,pid,m['receipt']['file'],m['sha'],m['n'],path,m['prior'] or None))
+    if not row:abort(409,'原路径、内容或版本已变化，请刷新案卷后核对')
+    return dict(m['receipt'],status='已收录',sync=row['state'])
+
 def install(app,one,rows,guard,audit,accept,validate):
     from flask import request,g
     from bulk import path_for
@@ -165,10 +184,11 @@ def install(app,one,rows,guard,audit,accept,validate):
         with locked(p):
             if (p/'meta').exists():m=manifest(p)
             else:m=dict(data,done=[])
+            if 'receipt' in m and not m.get('sha'):
+                # Reassemble pre-upgrade receipts once; no fragment bytes were retained.
+                m=dict(data,done=[])
             if 'receipt' in m:
-                r=one('select v.id from zr.version v where v.id=%s',(m['receipt']['file'],))
-                if not r:abort(409,'案卷在回收站或已不可用，请检查')
-                return dict(token=token,done=list(range(len(hashes))),receipt=dict(m['receipt'],status='已收录'))
+                return dict(token=token,done=list(range(len(hashes))),receipt=cached_receipt(one,g.p,m))
             capacity(db,n+max(0,n-len(m['done'])*CHUNK),False)
             write_json(p/'meta',m)
             return dict(token=token,done=m['done'])
@@ -198,8 +218,7 @@ def install(app,one,rows,guard,audit,accept,validate):
         with locked(p):
             m=manifest(p)
             if 'receipt' in m:
-                if not one('select 1 from zr.version where id=%s',(m['receipt']['file'],)):abort(409,'请先从回收站恢复')
-                return dict(m['receipt'],status='已收录')
+                return cached_receipt(one,g.p,m)
             body=p/'body'
             if len(m['done'])!=len(m['hashes']) or body.stat().st_size!=m['n']:abort(409,'分片尚未传齐')
             name=m['path'].rsplit('/',1)[-1]
@@ -216,10 +235,16 @@ def install(app,one,rows,guard,audit,accept,validate):
             sha=h.hexdigest()
             publish(db,body,sha)
             result=accept(None,m['path'],m['prior'],Original(sha,m['n']))
+            if m['prior']:
+                # The server chooses an edition-specific destination, not the client path.
+                delivery=one("""select path from desk.delivery where project_id=%s and file=%s
+                                order by created,path limit 1""",(g.p,result['file']))
+                if not delivery:abort(409,'缺少新版本收录路径，请刷新核对')
+                m['delivered']=delivery['path']
             # A receipt must never outlive a rolled-back PostgreSQL transaction.
             g.c.commit()
             result['file']=str(result['file'])
-            write_json(p/'meta',dict(m,receipt=result))
+            write_json(p/'meta',dict(m,receipt=result,sha=sha))
             body.unlink(missing_ok=True)
             return result
 
@@ -249,7 +274,8 @@ def install(app,one,rows,guard,audit,accept,validate):
             identify(item['file'])
         if len(set(x['path'] for x in ids))!=len(ids):abort(400)
         batch=uuid.uuid4()
-        n=one('select desk.bin_action(%s,%s,%s) n',(Jsonb(ids),op,batch))['n']
+        query='select desk.origin_bin_action(%s,%s,%s) n' if app.config.get('UNIFIED_LOCAL') else 'select desk.bin_action(%s,%s,%s) n'
+        n=one(query,(Jsonb(ids),op,batch))['n']
         if n==-1:abort(403,'仅允许操作本人上传的来源或由管理员处理')
         if n==-2:abort(409,'存在证据引用、任务、版本、复核记录或正在解压，未移除任何文件')
         if n!=len(ids):abort(409,'状态已变化，请刷新后重试')

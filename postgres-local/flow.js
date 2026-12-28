@@ -59,7 +59,7 @@ function contractScopes(quote) {
 }
 
 
-const colours=['#10776c','#397bb1','#b87934','#7167a8','#2c8d9e','#56834b','#b95b45','#497d93','#936389','#969135','#5072ac','#35896f','#b76871'];
+const colours=['#258e85','#538ac1','#c16820','#8679bf','#3b9fb4','#659454','#d17a61','#5685a0','#a37599','#b49e4f','#5072ac','#35896f','#b76871'];
 const exact=cents=>money(ledgerFixed(cents))+' 元';
 const total=paths=>paths.reduce((a,p)=>a+p.value,0n);
 const option=(id,title)=>'<option value="'+esc(id)+'">'+esc(title)+'</option>';
@@ -87,15 +87,15 @@ function bankGraph(h){
      value:ledgerCents(l.paid),leg:l};
  });
  if(total(paths)!==ledgerCents(h.totals.paid))throw Error('去账合计不符，暂停绘图。');
- return {paths,cols:['申报对应的去账','凭证所列收款账户'],metric:'融睿 1 号 · '+paths.length+' 笔去账 · '+exact(total(paths)),
+ return {paths,cols:['申报对应的去账','凭证所列收款账户'],metric:h.plan.raw_label+' · '+paths.length+' 笔去账 · '+exact(total(paths)),
    hint:'流带按去账金额绘制。'+(paths.every(p=>p.right==='matched')?'收款账号均相符，仍需核实专户入账和认购归属。':'部分收款账号待核。专户入账和认购归属需另行核实。')};
 }
-function reportGraph(r){
+function reportGraph(r,name='所选产品'){
  if(!r)return {paths:[],empty:'暂无管理报告。'};
- const paths=r.holdings.map((x,i)=>({from:'融睿 1 号',left:r.file,to:x.category,right:i,value:ledgerCents(x.amount),
+ const paths=r.holdings.map((x,i)=>({from:name,left:r.file,to:x.category,right:i,value:ledgerCents(x.amount),
    report:r,holding:x,percent:x.percent+'%'}));
  if(total(paths)!==ledgerCents(r.total))throw Error('组合与报告总额不符，暂停绘图。');
- return {paths,cols:['计划整体','披露类别'],metric:'融睿 1 号 · '+r.end+' · 运用总额 '+exact(total(paths)),
+ return {paths,cols:['计划整体','披露类别'],metric:name+' · '+r.end+' · 运用总额 '+exact(total(paths)),
    hint:'流带按当期报告的金额绘制。各期余额分开查看，不能分摊到个人。'};
 }
 function flowNodes(paths,isLeft){
@@ -114,12 +114,16 @@ function plot(graph,host,select){
  const count=Math.max(left.length,right.length),sum=total(paths);
  if(paths.some(p=>p.value<=0n))throw Error('需要核实金额，暂停绘图。');
  const width=Math.max(320,Math.floor(host.getBoundingClientRect().width)),small=width<460;
+ // A single contract counts one link per class. Money and report graphs still
+ // use the original, amount-proportional geometry and explicit column titles.
+ const compact=!!paths[0].product&&left.length===1;
  const fs=small?11:13,space=count>5?31:64;
- const height=Math.max(204,count*space);
- const unit=(height-(count-1)*(count>5?12:25)-22)/Number(sum);
- const x1=small?108:Math.min(168,width*.29),x2=width-(small?122:Math.min(176,width*.31));
- const gap=7,top=35;
- const bottom=paths[0].product?12:27;
+ const height=compact?Math.max(180,count*28):Math.max(204,count*space);
+ const unit=compact?Math.min(24,height/count-12):(height-(count-1)*(count>5?12:25)-22)/Number(sum);
+ const x1=small?104:compact?Math.min(162,width*.24):Math.min(168,width*.29);
+ const x2=width-(small?132:compact?Math.min(191,width*.325):Math.min(176,width*.31));
+ const gap=compact?6:7,top=compact?0:35;
+ const bottom=compact?0:paths[0].product?12:27;
  const pos=paths.map(p=>({thickness:Number(p.value)*unit}));
  const clips=s=>s.length>16?s.slice(0,15)+'…':s;
  const title=i=>paths[i].from+' → '+paths[i].to+(paths[i].product?'':' · '+exact(paths[i].value));
@@ -129,7 +133,7 @@ function plot(graph,host,select){
    const tx=isLeft?x-9:x+gap+9,anchor=isLeft?'end':'start';
    const pad=(height-Number(sum)*unit)/nodes.length;
    let y=top+pad/2;
-   let svg='<text x="'+tx+'" y="18" text-anchor="'+anchor+'" class="flowCol">'+cols[isLeft?0:1]+'</text>';
+   let svg=compact?'':'<text x="'+tx+'" y="18" text-anchor="'+anchor+'" class="flowCol">'+cols[isLeft?0:1]+'</text>';
    for(const node of nodes){
      const size=Number(node.value)*unit,cy=y+size/2;
      let edgeY=y;
@@ -139,14 +143,15 @@ function plot(graph,host,select){
        edgeY+=pos[i].thickness;
        if((left.length>1)===isLeft)pos[i].colour=colours[node.idx%colours.length];
      }
-     const sub=node.percent||(paths[0].product?(nodes.length===1?node.links.length+' 类':''):exact(node.value));
+     const parts=compact&&isLeft?node.name.split(/\s*·\s*(?=[^·]+$)/):[node.name];
+     const sub=parts[1]||node.percent||(paths[0].product?(nodes.length===1?node.links.length+' 类':''):exact(node.value));
      const accessible=node.name+'，'+(sub||node.links.length+' 条关联');
      const drawSub=sub&&(!small||sub.length<=14);
      const hit=Math.min(30,size+pad);
      svg+='<g class="flowNode" role="button" tabindex="0" data-bundle="'+node.links.join(',')+'" aria-label="'+esc(accessible)+'">'+
       '<title>'+esc(accessible)+'</title><rect fill="transparent" x="'+(isLeft?0:x)+'" y="'+(cy-hit/2)+'" width="'+(isLeft?x1:width-x2)+'" height="'+hit+'"/>'+
       '<rect x="'+x+'" y="'+y+'" width="'+gap+'" height="'+size+'" rx="2" fill="'+(nodes.length===1?'#186961':colours[node.idx%colours.length])+'"/>'+
-      '<text x="'+tx+'" y="'+(cy+(drawSub?-3:4))+'" text-anchor="'+anchor+'" font-size="'+fs+'">'+esc(clips(node.name))+'</text>'+
+      '<text x="'+tx+'" y="'+(cy+(drawSub?-3:4))+'" text-anchor="'+anchor+'" font-size="'+fs+'">'+esc(clips(parts[0]))+'</text>'+
       (drawSub?'<text x="'+tx+'" y="'+(cy+14)+'" text-anchor="'+anchor+'" font-size="'+(fs-1)+'" class="flowSub">'+esc(sub)+'</text>':'')+'</g>';
      y+=size+pad;
    }
@@ -200,17 +205,30 @@ function plot(graph,host,select){
  return highlight;
 }
 
-function edgeEvidence(p,read){
+function edgeEvidence(p,read,excerptFirst){
  const heading='<h3>'+esc(p.leg?'申报第 '+p.leg.seq+' 笔':p.from)+'</h3><div class="flowTo">↳ '+esc(p.to)+'</div>';
  if(p.product){
    const {clause:c,seqs}=p.product,term=p.category.term,i=p.category.at;
    const note=canEdit()?'<button type="button" class="link" data-action="clauseNote" data-id="'+esc(c.file)+'" data-locator="第 '+esc(c.page)+' 页" data-quote="'+esc(c.quote.length<=800?c.quote:'')+'">批注此页</button>':'';
    const quote=i<0?esc(c.quote):esc(c.quote.slice(0,i))+'<mark>'+esc(term)+'</mark>'+esc(c.quote.slice(i+term.length));
+   if(excerptFirst){
+     const start=c.quote.slice(0,i).search(/[^；;。！？：:\n]*$/u);
+     const tail=c.quote.slice(i+term.length).split(/[；;。！？\n]/u,1)[0];
+     const excerpt=esc(c.quote.slice(start,i))+'<mark>'+esc(term)+'</mark>'+esc(tail);
+     const level=c.scope==='计划层面'?'仅到计划层面，期类待核':c.status;
+     return '<div class="scopeCitation"><div class="scopeLabel">'+uiIcon('book-open-text')+'条款依据<span>'+esc(level)+'</span></div>'+
+       '<h3>'+esc(p.to)+'</h3><small>'+esc(c.label)+' · 第 '+esc(c.edition)+' 版</small>'+
+       '<p class="scopeExcerpt">“'+excerpt+'”</p></div><div class="scopeActions">'+
+       '<button id="flowPage" type="button">'+uiIcon('file-text',15)+'查看原页 · 第 '+esc(c.page)+' 页'+uiIcon('arrow-up-right',14)+'</button>'+
+       '<details class="scopeContext"><summary><span class="expandContext">展开上下文</span><span class="collapseContext">收起上下文</span>'+uiIcon('chevron-down',14)+'</summary><blockquote>'+quote+'</blockquote>'+
+       '<div>'+esc(c.title)+' · 第 '+esc(c.edition)+' 版 '+button('核对版本','history','link',c.file)+'</div>'+
+       '<div class="flowLinks">'+tdoc(c.file,'原件')+note+(seqs.length?'　关联申报 ':'')+seqs.map(s=>button('第 '+s+' 笔','openClaim','link',s)).join('')+'</div></details></div>';
+   }
    return heading+'<small>'+esc(c.label)+' · '+(c.scope==='计划层面'?'仅到计划层面，期类待核':esc(c.status))+'</small>'+
-     '<blockquote>'+quote+'</blockquote>'+
      '<div class="flowLinks"><button id="flowPage" type="button">查看原页 · 第 '+esc(c.page)+' 页</button>'+tdoc(c.file,'原件')+note+'</div>'+
+     '<blockquote>'+quote+'</blockquote>'+
      '<details class="flowRef"><summary>来源文件</summary>'+esc(c.title)+' · 第 '+esc(c.edition)+' 版 '+button('核对版本','history','link',c.file)+'</details>'+
-     '<div class="flowLinks">关联申报 '+seqs.map(s=>button('第 '+s+' 笔','openClaim','link',s)).join('')+'</div>';
+     '<div class="flowLinks">'+(seqs.length?'关联申报 ':'')+seqs.map(s=>button('第 '+s+' 笔','openClaim','link',s)).join('')+'</div>';
  }
  if(p.leg){
    const l=p.leg;
@@ -221,7 +239,7 @@ function edgeEvidence(p,read){
  const r=p.report;
  return heading+'<strong>'+exact(p.value)+' · '+esc(p.percent)+'</strong>'+
    '<p>报告期末　'+esc(r.end)+'<br>文内时点　'+esc(r.as_of)+'</p><p>'+esc(r.status)+'</p>'+
-   '<p>第 3 页披露组合类别。具体底层标的需补持仓明细和交易凭证。</p>'+tdoc(r.file,'查看报告原件')+(read?button('核对版本','history','link',r.file):'');
+   '<p>'+(r.portfolio_page?'第 '+esc(r.portfolio_page)+' 页':'报告中')+'披露组合类别。具体底层标的需补持仓明细和交易凭证。</p>'+tdoc(r.file,'查看报告原件')+(read?button('核对版本','history','link',r.file):'');
 }
 function flowMaterials(h,products){
  const docs=new Map();
@@ -258,25 +276,29 @@ function paymentIndex(h,state){
 }
 function reportIndex(r){
  return '<details class="flowDrawer"><summary>当期组合明细</summary>'+
-  '<p>实收信托 '+esc(r.paid_in||'见原件第 2 页')+'　平均剩余期限 '+esc(r.duration||'见原件第 3 页')+(r.duration?' 天':'')+'</p>'+
+  '<p>实收信托 '+esc(r.paid_in||'见报告原件')+'　平均剩余期限 '+esc(r.duration||'见报告原件')+(r.duration?' 天':'')+'</p>'+
   table('category 类别|amount 金额（元）|percent 占比（%）',r.holdings)+button('查看各期披露明细','nav','link','holdings')+'</details>';
 }
 return function renderSankey(h,state){
  const root=$('#traceSankey'),read=canReadFile(),stamp=generation;
- const active=()=>root.isConnected&&generation===stamp;
+ const instance=Symbol();
+ root.traceInstance=instance;
+ const active=()=>root.isConnected&&generation===stamp&&root.traceInstance===instance;
  if(h.scopeOnly&&!read){root.textContent='暂无已核实的管理报告';return}
  const primary=h.plan.id;
- if(h.scopeOnly){state.product??='all';state.mode='scope'}
- // Only this tranche has a verified payment graph. An unrelated tranche must not inherit it.
+ if(h.scopeOnly){state.mode??='scope'}
+ // A verified payment graph belongs to exactly one tranche, not to every option.
  let products=[{key:primary,name:h.plan.raw_label,seqs:h.legs.map(l=>l.seq)}];
  state.product??=primary;
  state.mode=read?(state.mode||'scope'):'report';
  if(!read)state.product=primary;
  const tabs=read?'<nav class="traceViews" aria-label="投向追踪视图">'+
     '<button type="button" id="viewScope">合同投向</button><button type="button" id="viewFunds">去向核查</button></nav>':'';
- root.innerHTML='<div class="traceBar">'+tabs+'<div class="flowFields">'+
-   (read?'<label for="flowSelect">产品</label><select id="flowSelect"></select>':'<b>融睿 1 号 · 管理报告</b>')+
-   (h.scopeOnly?'':button('调查线索','traceLeads'))+'</div></div><div id="flowBody"></div>';
+ root.innerHTML='<div class="traceBar"><div class="flowFields">'+
+   (read?'<select id="flowSelect" aria-label="产品"></select>':'<b>'+esc(h.plan.name)+' · 管理报告</b>')+
+   '</div><div id="flowResearch"></div></div>'+
+   '<div class="traceModes">'+tabs+'<span id="flowMetric"></span>'+
+   (h.leads?.length?button('历史主体线索','traceLeads','link'):'')+'</div><div id="flowBody"></div>';
  const choice=$('#flowSelect'),body=$('#flowBody');
  let loading=read,loadError=false;
  let redraw=()=>{},prevWidth;
@@ -288,8 +310,10 @@ return function renderSankey(h,state){
  resize.observe(root);
  function setupChoice(){
    if(!read)return;
-   choice.innerHTML=option('all','全部期类（'+products.length+'）')+products.map(p=>option(p.key,p.name)).join('');
-   if(!products.some(p=>p.key===state.product)&&state.product!=='all')state.product=primary;
+   choice.innerHTML=option('all','全部期类（'+products.length+'）')+products.filter(p=>!p.file).map(p=>option(p.key,p.name)).join('')+products.filter(p=>p.file).map(p=>option(p.key,'原件 · '+p.name)).join('');
+   if(!products.some(p=>p.key===state.product)&&state.product!=='all'){
+     state.product=products.find(p=>p.key===primary)?.key||products[0]?.key||'all';
+   }
    choice.value=state.product;
    if(!choice.value){
      choice.insertAdjacentHTML('beforeend',option(primary,h.plan.raw_label));
@@ -300,19 +324,124 @@ return function renderSankey(h,state){
  function change(mode,key=state.product){
    if(mode!==state.mode||key!==state.product){
      state.drawer='';state.edge=null;state.seq=null;state.path=null;
+     if(key!==state.product)state.period=null;
    }
    state.mode=mode;state.product=key;
    if(read)choice.value=key;
    safeDraw();
  }
- function blank(message,actions=''){
-   body.innerHTML='<section class="card traceEmpty"><p>'+esc(message)+'</p>'+actions+'</section>';
+ function blank(message,actions='',missing=false){
+   body.innerHTML='<section class="traceEmpty">'+(missing?'<div class="emptyIcon">'+uiIcon('file-search',24)+'</div>':'')+
+     '<div>'+(missing?'<h3>合同投资范围待核对</h3>':'')+'<p>'+esc(message)+'</p>'+actions+'</div></section>';
+ }
+ function announce(product){
+   root.traceProduct=product||null;
+   root.dispatchEvent(new CustomEvent('trace-selection',{detail:root.traceProduct}));
+ }
+ function openReviewNode(chain){
+   const id=state.reviewNode;
+   if(!id||!active())return;
+   delete state.reviewNode;
+   if(!chain.nodes.some(n=>n.id===id))return say('当前版本找不到这项资金记录，请刷新复核中心');
+   traceAction('traceReview',id).catch(e=>say(e.message));
+ }
+ let activePaymentRequest=0;
+ async function attachOriginal(p,version){
+   const req=++activePaymentRequest;
+   const box=body.querySelector('[data-chain]');
+   const valid=()=>active()&&box.isConnected&&state.product===p.key&&req===activePaymentRequest;
+   try{
+     const chain=await api('trace/original/'+encodeURIComponent(p.file));
+     if(!valid())return;
+     if(chain.originalFile!==p.file||chain.legs.length!==1||chain.legs[0].contract!==p.file||chain.revision!==version)throw Error('本笔复核已更新，请刷新');
+     traced=chain;
+     const leg=chain.legs[0];
+     const credited=chain.nodes.filter(n=>n.kind==='处置回款'&&n.state==='认可'&&!n.stale);
+     const text=v=>Number(v)?money(v)+' 元':'待取证';
+     box.innerHTML='<p>专户入账 '+text(leg.received)+' · 首层划付 '+text(leg.sent)+' · 处置回款 '+
+       (credited.length?ledgerAmount(credited,'amount')+' 元':'待取证')+'</p>'+
+       (canEdit()?button('登记本笔证据','traceAdd','link',leg.lot):'')+
+       (chain.nodes.length?'<details'+(state.drawer==='nodes'?' open':'')+'><summary>核查记录 · '+chain.nodes.length+' 条</summary>'+traceNodes(chain)+'</details>':'');
+     openReviewNode(chain);
+   }catch(e){if(valid())box.textContent=e.message||'暂无法核实下游凭证'}
+ }
+ function draftFunds(p){
+   traced=h;
+   const rows=(h.origin?.rows||[]).filter(x=>p.file===x.file);
+   if(!rows.length)return false;
+   const reports=h.origin.reports?.[p.plan]||[];
+   const link=(id,label)=>id?button(label,'history','link',id):'';
+   const x=rows[0],confirmed=x.review?.state==='通过';
+   const transfer=x.source==='转让',payable=transfer?x.price:x.principal;
+   const split=confirmed&&x.review.fields.allocations;
+   const invoices=x.paymentCandidates||[];
+   const parts=split||[{id:confirmed?x.review.fields.payment:x.paymentId,portion:payable}];
+   const selected=parts.map(t=>{
+     const q=invoices.filter(c=>c.id===t.id&&(split?c.allocatable:c.eligible));
+     if(!t.id||!t.portion||q.length!==1)return null;
+     const amount=ledgerCents(t.portion),full=ledgerCents(q[0].value);
+     return amount>0n&&(split?amount<=full:amount===full)?{...q[0],portion:t.portion}:null;
+   });
+   const valid=payable&&selected.length&&selected.every(Boolean)&&new Set(parts.map(t=>t.id)).size===parts.length&&
+     selected.reduce((v,t)=>v+ledgerCents(t.portion),0n)===ledgerCents(payable);
+   const payments=valid?selected:[];
+   const quote=x.shares?esc(tMoney(x.shares))+' 份'+((transfer?x.acquired:x.start)?' · '+esc(transfer?x.acquired:x.start):''):'份额待核';
+   const docs='<div class="flowLinks">'+link(x.file,'信托合同')+link(x.proof,x.source||'份额凭证')+
+       payments.map((t,i)=>link(t.file,confirmed?'已核付款凭证 '+(i+1):'付款候选')).join('')+link(x.accepted,'受理凭证')+
+       reports.map((id,i)=>link(id,'管理报告 '+(i+1))).join('')+'</div>';
+   const other=invoices.filter(t=>!payments.some(z=>t.id===z.id));
+   const support=(other.length?'<details><summary>其他付款候选 · '+other.length+' 条</summary>'+
+       table('day 日期|value 金额（元）|locator 定位|reason 核对情况',other,t=>link(t.file,'凭证'))+'</details>':'')+
+       (x.flags?.length&&!confirmed?'<p class="note">'+esc(x.flags.join(' · '))+'</p>':'')+
+       '<p class="muted">付款和份额按本笔合同核对。受托人实际划付、处置回款和客户到账分别凭证核实，不相互抵扣。</p>'+
+       button('核对付款','nav','link','payments')+button('核对合同与份额','nav','link','contracts');
+   const header='<section class="card flowFigure"><h2>'+esc(p.name)+' · '+esc(x.review?.state||'待核')+'</h2>'+
+     (transfer?'<p>转让对价支付给转让人，不计入信托专户入账。受让本金和份额须另核。</p>':'');
+   if(!payments.length){
+     body.innerHTML=header+'<p>本金 '+(x.principal?esc(money(x.principal))+' 元':'待核')+' · '+quote+
+       '</p><p>未确定唯一付款，不绘制交易金额。</p>'+docs+support+'</section>';
+     return true;
+   }
+   body.innerHTML=header+'<div class="flowLayout"><div class="flowCanvas"><div class="flowPlot"></div>'+
+     '<p class="muted">'+(split?'按本合同分摊金额绘制，整笔流水不重复计入。':'连线表示付款凭证与合同的匹配关系。')+'</p></div>'+
+     '<section class="flowDetail"><h3>'+(confirmed?'付款已核对':'付款候选 · 待复核')+'</h3>'+
+     payments.map(t=>'<p>'+esc(t.day)+' · '+esc(t.locator)+'<br>'+
+       (split?'本笔 '+money(t.portion)+' 元 · 流水总额 '+money(t.value)+' 元':esc(t.reason||''))+'</p>').join('')+
+      '<p>'+quote+'</p>'+docs+'</section></div>'+support+
+      (confirmed&&!transfer?'<div data-chain role="status">正在核对本笔已复核凭证…</div>':'')+'</section>';
+   if(confirmed&&!transfer)attachOriginal(p,x.review.rev);
+   const paths=payments.map((t,i)=>({from:(t.day||'付款凭证')+(payments.length>1?' #'+(i+1):''),
+     left:t.id,to:transfer?x.priorHolder:x.product,right:x.file,value:ledgerCents(t.portion)}));
+   const host=body.querySelector('.flowPlot');
+   redraw=()=>{
+     const highlight=plot({paths,cols:[confirmed?'已核付款':'付款候选',transfer?'转让方':'合同本金']},host,i=>archiveAction('history',payments[i].file));
+     highlight(0);
+   };
+   redraw();
+   return true;
+ }
+ let pendingKey=null;
+ async function loadSeries(p){
+   if(pendingKey===p.key)return;
+   pendingKey=p.key;
+   blank('正在核查本期凭证…');
+   try{
+     const next=await api('trace?series='+encodeURIComponent(p.key));
+     if(!active()||state.product!==p.key||state.mode==='scope')return;
+     if(next.plan.id!==p.key)throw Error('产品依据已变化，请刷新后重试。');
+     next.origin=h.origin;traced=next;
+     resize.disconnect();
+     renderSankey(next,state);
+   }catch(e){if(active()&&state.product===p.key&&state.mode!=='scope')blank(e.message)}
+   finally{pendingKey=null}
  }
  function draw(){
    redraw=()=>{};
    if(!active())return;
    const scope=state.mode==='scope',bank=state.mode==='bank',all=state.product==='all';
    const product=products.find(p=>p.key===state.product);
+   const metric=$('#flowMetric');
+   metric.textContent='';
    if(read){
      $('#viewScope').setAttribute('aria-pressed',String(scope));
      $('#viewFunds').setAttribute('aria-pressed',String(!scope));
@@ -324,6 +453,10 @@ return function renderSankey(h,state){
      blank('暂时无法读取期类依据。','<button id="flowRetry" type="button">重新读取</button>');
      $('#flowRetry').onclick=loadProducts;return;
    }
+   if(!loading){traced=h;announce(product)}
+   if(!scope&&all){blank('请选择要核对付款和持仓的具体产品。');return}
+   if(!scope&&product?.file&&draftFunds(product))return;
+   if(!scope&&product?.mapped&&product.key!==primary){loadSeries(product);return}
    if(!scope&&h.scopeOnly){blank('尚无已核实的付款与持仓关联，请先核对候选凭证。');return}
    if(!scope&&!all&&state.product!==primary){
      const name=product?.name||'此期类';
@@ -334,23 +467,35 @@ return function renderSankey(h,state){
      return;
    }
    const r=h.reports.find(x=>x.end===state.period)||h.reports.at(-1);
-   const g=scope?scopeGraph(products,state.product):bank?bankGraph(h):reportGraph(r);
+   const g=scope?scopeGraph(products,state.product):bank?bankGraph(h):reportGraph(r,h.plan.raw_label);
    if(!g.paths.length){
-     blank(g.empty,product?button('查找卷内材料','traceFiles','',product.name):'');return;
+     blank(g.empty,product?.file?tdoc(product.file,'合同原件')+button('核对合同与付款','nav','link','contracts'):
+        product?button('查找卷内材料','traceFiles','',product.name):'',scope&&!all);return;
    }
    const title=scope?'合同约定的投资范围':bank?'认购付款':'计划资产组合';
+   const excerptFirst=scope&&!all;
    const basis=scope?'条款依据':bank?'付款凭证':'报告依据';
    const controls=scope?'':'<select id="flowView" aria-label="核查内容">'+
       (read?option('bank','银行去账'):'')+h.reports.map(x=>option(x.end,'管理报告 · '+x.end)).join('')+'</select>';
    const actions=bank?'<div class="flowLinks">'+(canEdit()?button('登记凭证','traceAdd','link'):'')+
       (read?button('内部复核稿','tracePaper','link'):'')+'</div>':'';
    const detail=scope?scopeIndex(g,flowMaterials(h,all?products:[product].filter(Boolean))):bank?paymentIndex(h,state):reportIndex(r);
-   body.innerHTML='<section class="card flowFigure"><div class="flowHeading"><h2>'+title+'</h2>'+
-     '<span>'+esc(g.metric)+'</span>'+controls+'</div>'+
-     '<div class="flowLayout"><div class="flowCanvas"><div class="flowPlot"></div><div class="flowMeta">'+esc(g.hint)+'</div></div>'+
-     '<section class="flowDetail" aria-label="所选流带的依据"><div class="flowKicker">'+basis+'</div>'+
-     '<div id="flowProof" aria-live="polite"></div></section></div>'+
+   if(scope)metric.innerHTML=esc(g.metric)+'<span>线宽不代表金额</span>';
+   const summary=excerptFirst?'<div class="scopeFoot"><div>'+uiIcon('info',15)+'合同仅约定可投资的范围，实际投向需另核持仓和划付凭证。</div>'+
+     (root.querySelector('#researchStart')?'<button class="link" type="button" id="toResearch">调查线索'+uiIcon('chevron-right',14)+'</button>':'')+'</div>':'';
+   body.innerHTML='<section class="flowFigure'+(excerptFirst?' contractFigure':'')+'" aria-label="'+esc(title)+'">'+
+     (scope?'':'<div class="flowHeading"><h2>'+title+'</h2><span>'+esc(g.metric)+'</span>'+controls+'</div>')+
+     '<div class="flowLayout"><div class="flowCanvas"><div class="flowPlot"></div>'+(excerptFirst?'':'<div class="flowMeta">'+esc(g.hint)+'</div>')+'</div>'+
+     '<section class="flowDetail" aria-label="所选流带的依据">'+(excerptFirst?'':'<div class="flowKicker">'+basis+'</div>')+
+     '<div id="flowProof" aria-live="polite"></div></section></div>'+summary+
      '<div class="flowFoot">'+actions+detail+'</div></section>';
+   const jump=$('#toResearch');
+   if(jump)jump.onclick=()=>{
+     const section=$('#productResearch');
+     if(!section||section.hidden)return;
+     section.focus({preventScroll:true});
+     section.scrollIntoView({block:'start'});
+   };
    if(!scope){
      const view=$('#flowView');
      view.value=bank?'bank':r.end;
@@ -368,7 +513,12 @@ return function renderSankey(h,state){
      const p=g.paths[i];
      selected=state.edge=i;state.seq=p.leg?.seq;
      state.path=p.product?[p.product.key,p.category.id]:null;
-     highlight(i);proof.innerHTML=edgeEvidence(p,read);
+     highlight(i);proof.innerHTML=edgeEvidence(p,read,excerptFirst);
+     if(excerptFirst){
+       proof.style.setProperty('--ribbon',colours[i%colours.length]);
+       const label=proof.querySelector('.scopeLabel span');
+       if(label&&!/待|未|仅到|须核/.test(label.textContent))label.classList.add('settled');
+     }
      for(const b of root.querySelectorAll('[data-path]'))b.setAttribute('aria-pressed',String(+b.dataset.path===i));
      if(p.leg)$('#flowLeg').onclick=()=>traceAction('traceLeg',String(p.leg.seq)).catch(e=>say(e.message));
      if(p.product){
@@ -381,10 +531,13 @@ return function renderSankey(h,state){
        };
        const mark=proof.querySelector('mark');
        if(mark){
+         // Keep the matched word visible even for long clauses without punctuation.
+         // Scroll only the excerpt, never move the reader away from the selected band.
          const box=mark.parentNode;
+         const top=mark.getBoundingClientRect().top-box.getBoundingClientRect().top;
          const line=parseFloat(getComputedStyle(box).lineHeight);
-         if(mark.offsetTop+mark.offsetHeight>box.clientHeight)
-           box.scrollTop=Math.max(0,Math.floor(mark.offsetTop/line)-2)*line;
+         if(top+mark.offsetHeight>box.clientHeight)
+           box.scrollTop=Math.max(0,top-Math.min(2*line,box.clientHeight/2));
        }
      }
    };
@@ -410,12 +563,12 @@ return function renderSankey(h,state){
    if(records?.open)records.scrollIntoView({block:'nearest'});
    redraw=()=>{highlight=plot(g,host,select);highlight(selected)};
    redraw();select(selected);
+   if(bank&&!loading)openReviewNode(h);
  }
  function safeDraw(){
    try{draw()}catch(e){redraw=()=>{};blank(e.message)}
  }
  async function loadProducts(){
-   const remembered=state.product;
    loading=true;loadError=false;choice.disabled=true;
    if(state.mode==='scope')safeDraw();
    try{
@@ -423,10 +576,10 @@ return function renderSankey(h,state){
      if(!active())return;
      loading=false;products=data.products;
      setupChoice();
-     if(state.mode==='scope'||state.product!==remembered||state.product!==primary&&state.product!=='all')safeDraw();
+     safeDraw();
    }catch(e){
      if(!active())return;
-     loading=false;loadError=true;
+     loading=false;loadError=true;announce(null);
      if(state.mode==='scope'||state.product!==primary&&state.product!=='all')safeDraw();
      else say('其他期类暂不可用，请重新打开投向追踪。');
    }

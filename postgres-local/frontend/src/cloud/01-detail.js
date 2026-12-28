@@ -8,7 +8,7 @@ async function openCloudJob(id,offset=0,focus){
  let body='<div class="cloudDoc" data-uid="'+doc.id+'"><h3>'+esc(doc.path)+'</h3>'+
   '<div class="row"><b>第 '+doc.rev+' 版 · '+esc(doc.state)+'</b>'+button('下载现版原件','ocDownload','',id)+button('刷新结果','ocPage','',id+'/'+offset)+'</div>'+
   '<p>'+esc(s.category||'待识别')+'　'+esc(cloudAnalysisLabel(s.policy||doc.stage))+(s.ocrPages?'　已识别扫描件 '+s.ocrPages+' 页':'')+'</p>'+
-  (user.cloud&&user.level==='operator'&&doc.editable?'<div data-archive-panel aria-live="polite"></div>':'')+
+  (user.cloud&&(user.level==='operator'||user.teamWork===true)&&doc.editable?'<div data-archive-panel aria-live="polite"></div>':'')+
   '<details><summary>文件校验值</summary><small>'+esc(doc.sha)+'</small></details>'+
   (doc.detail?'<p class="note">'+esc(displayTerm(doc.detail))+'</p>':'')+
   (s.issues?.length?scanWarnings(s.issues,doc.geometry,id,true):'<p class="note">请核实产品、主体、币种和收付方向，金额相同只能作为线索。</p>')+

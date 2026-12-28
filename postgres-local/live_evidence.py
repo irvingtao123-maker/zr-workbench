@@ -6,14 +6,24 @@ from phase7 import scan, family
 from center_parse import ENGINE
 
 SOURCES="""
-with visible as materialized (select id,project_id,doc,edition,sha256,prior,legacy_id from zr.version where project_id=%s),
-latest as (select v.* from visible v where v.legacy_id is null and not exists(select from zr.anchor a join zr.citation c on c.anchor_id=a.id join zr.relation r on r.src=c.id join zr.line l on l.id=r.dst where a.file=v.id)
- and not exists(select from visible n where n.prior=v.id))
+with scope as (select %s::uuid pid,%s::text engine),
+visible as materialized (select id,project_id,doc,edition,sha256,prior,legacy_id from zr.version where project_id=(select pid from scope)),
+linked as materialized (
+ select distinct a.file from zr.anchor a join zr.citation c on c.anchor_id=a.id
+ join zr.relation r on r.src=c.id join zr.line l on l.id=r.dst where a.project_id=(select pid from scope)),
+latest as materialized (select v.* from visible v where v.legacy_id is null
+ and not exists(select from linked a where a.file=v.id)
+ and not exists(select from visible n where n.prior=v.id)),
+counts as materialized (
+ select file,count(*) hits from desk.current_amount
+ where project_id=(select pid from scope) and engine=(select engine from scope) group by file)
 select v.id file,v.edition,v.sha256,d.title,v.prior,e.state,
   (select string_agg(x->>1,E'\n' order by n) from jsonb_array_elements(e.fragments) with ordinality p(x,n) where n<=120) excerpt,
-  (select count(*) from desk.current_amount a where a.file=v.id and a.engine=e.engine) hits
+  coalesce(a.hits,0) hits
 from latest v join zr.document d on d.id=v.doc
-left join desk.current_extraction e on e.file=v.id and e.sha=v.sha256 and e.engine=%s
+left join desk.current_extraction e on e.project_id=v.project_id and e.file=v.id
+  and e.sha=v.sha256 and e.engine=(select engine from scope)
+left join counts a on a.file=e.file
 order by v.id
 """
 VALUE=re.compile(r'(?<!\d)(本金|认购金额|付款金额|回款金额|交易金额|申报金额|评估价值|评估金额|处置金额|到账金额|合同金额|认购资金金额|份额金额)\s*[:：]?\s*(?:人民币|¥|￥)?\s*((?:\d{1,3}(?:,\d{3})+|\d{1,18})(?:\.\d{1,2})?)\s*(万元|元)(?![美港])')
@@ -45,6 +55,8 @@ def identify(text):
 
 def project(rows,pid,lines):
     # RLS on both version and extraction is authoritative for recycle and restore.
+    # Aggregate visible candidates once per request. Per-file correlated counts
+    # would repeat the retirement, identity and permission checks for every PDF.
     bills=collections.defaultdict(list)
     for l in lines:bills[family(l['label'])].append(l)
     by_line=collections.defaultdict(list)

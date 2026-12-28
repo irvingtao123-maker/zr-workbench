@@ -1,15 +1,48 @@
 # 中融工作台
 
-本仓库同时维护云盘协作服务与本机项目工作台。两套服务共享云盘接入能力，各自保留业务库和权限校验。检出代码不会迁移或合并已有数据。
+日常开发使用本仓库的 [postgres-local](postgres-local/)。“项目工作台”通过 PostgreSQL 读写业务数据，OpenCloud 提供登录和文件管理。
 
-- [本机工作台](postgres-local/README.md) 使用 PostgreSQL 16，提供本机业务入口、案卷处理和申报核对。第六阶段的构建、配置和验收说明见该目录及 [OpenSpec 变更](openspec/changes/prepare-local-workbench-production/tasks.md)。
-- 下文介绍云盘协作服务。OpenCloud 保存原件，云盘侧办理记录和身份映射由配套服务维护。其 SQLite 数据与本机工作台的 PostgreSQL 数据分别管理。
+| 要改的功能 | 源码入口 |
+|---|---|
+| 11 个模块的页面、导航和操作 | [frontend/src/desk](postgres-local/frontend/src/desk/) |
+| 公共样式、产品投向桑基图 | [desk.css](postgres-local/desk.css)、[flow.js](postgres-local/flow.js) |
+| 案卷上传、归档和云盘界面 | [07-archives.js](postgres-local/frontend/src/desk/07-archives.js)、[frontend/src/cloud](postgres-local/frontend/src/cloud/) |
+| 后端接口与项目切换 | [service.py](postgres-local/service.py)、[unified.py](postgres-local/unified.py) |
+| PostgreSQL 表结构与版本校验 | [schema.sql](postgres-local/schema.sql)、[schema_release.py](postgres-local/schema_release.py)及同目录业务 SQL |
+| 本机网关与云盘容器 | [nginx.conf](nginx.conf)、[compose.yaml](compose.yaml) |
+| 本地预览同步 | [local-preview.py](postgres-local/cloud7/local-preview.py) |
+| 发布适配、需求与验收规范 | [cloud7](postgres-local/cloud7/)、[cloud8](postgres-local/cloud8/)、[openspec](openspec/) |
 
-开发时只提交源码、通用规则和合成测试。密钥、脱敏名单、项目配置、证据材料、备份和运行报告留在部署主机。提交前按文件检查暂存内容，禁止强制加入忽略项。
+前端的 desk.js、cloud.js 由构建生成，修改对应的 src 源码。仓库顶层的 workbench 和 overlay 是协作试点历史代码，现用 11 个模块从上表入口开发。
+
+## 本机复现与验收
+
+主工作台运行在宿主机。Compose 负责云盘、集成服务与网关。需要本机 PostgreSQL 16、已配置的项目身份和私有目录。空仓库可做前端构建和合成测试，不能代替已授权的真实运行环境。
+
+```sh
+cd postgres-local
+npm --prefix frontend ci
+npm --prefix frontend run build
+npm --prefix frontend run check
+npm --prefix frontend test
+python3 -B cloud7/build.py "$(mktemp -d)"
+```
+
+本机安装前先保留原程序副本，运行目录与源码目录分开。安装命令包含前端构建、后端业务代码、语法校验及运行清单重建。旧安装的原件位置仅在运行目录的私有配置 local_roots.py 中保存。私有配置、真实文件、验收答案均不得提交。核验必须用同一安装目录。
+
+```sh
+python3 -B cloud7/local-preview.py ../../postgres-local --install
+python3 -B cloud7/local-preview.py ../../postgres-local
+../../postgres-local/db py ops_watch.py restart
+```
+
+本机独立项目保留自己的原件，无云盘目录时不提供跳转。仅授权的项目负责人或管理员可授予复核律师访问权。使用独立律师账号完成复核。上传前确保材料已脱敏。通过界面选择试算截止日和计息规则，资料不足的保留待核。先封存页面结果，再打开申报对照数据。
 
 ## 开发与发布顺序
 
 本机 PostgreSQL 工作台及本机云盘是开发、联调和测试环境，云服务器为正式使用环境。每次变更先完成本机代码修改、构建、权限和端到端测试，并核对业务数据与备份。测试通过后，将源码纳入 GitHub 版本管理并经过审查，再依据已验证的版本发布云服务器，部署后执行生产环境回归测试。生产数据库及云盘原件独立管理，发布代码时不得用测试数据覆盖生产数据。
+
+产品投向页在仓库的 `postgres-local` 中开发。从仓库根目录运行 `python3 postgres-local/cloud7/local-preview.py ../postgres-local --install`，将仓库生成的界面部署到已有本机运行目录。省略 `--install` 可检查本地文件是否与仓库一致。发布构建直接使用同一份 desk.js、flow.js 和 desk.css。验收时两端选择“中融信托”主项目和经办人身份，云端只读核对，主动调查提交在本机验证。
 
 本机统一登录从 `http://127.0.0.1:19312/` 自动跳转到 `https://localhost:19200/project-desk/`。专用 OIDC 回调与会话注销配置通过 `postgres-local/register_cloud_login.py install` 更新，网关使用本仓库的 `nginx.conf`。本机验收覆盖工作台和云盘双向退出、经办人越权拒绝与浏览器会话隔离。
 
@@ -22,9 +55,9 @@ python3 -B start-cloud.py
 docker compose ps
 ```
 
-脚本初始化 OpenCloud、注册工作台的 OIDC 客户端、生成本地证书，并启动网关、Web、API 和云盘四个服务。初始管理员密码保存在本机 `.local/accounts.json`，启动过程根据 OpenCloud 管理员的身份 ID 配置工作台首位管理员。在浏览器中使用前，核对并信任本次安装生成的 `.local/tls/localhost-leaf.crt`。默认端口仅对本机开放。[打开工作台](https://localhost:19200/workbench/) · [打开管理后台](https://localhost:19200/workbench/admin)
+脚本初始化 OpenCloud、注册工作台的 OIDC 客户端、生成本地证书，并启动网关、协作 API 和云盘三个服务。初始管理员密码保存在本机 `.local/accounts.json`，启动过程根据 OpenCloud 管理员的身份 ID 配置工作台首位管理员。在浏览器中使用前，核对并信任本次安装生成的 `.local/tls/localhost-leaf.crt`。默认端口仅对本机开放。[打开工作台](https://localhost:19200/project-desk/) · [打开管理后台](https://localhost:19200/project-desk/admin)
 
-管理员登录后可创建项目，在「账号与授权」为登录过的成员分配角色，再到「项目与成员」指定读写、只读或交件权限。新建实例如需使用「项目资料」，还要完成下述空间授权。暂停及再次启动同一实例使用 `docker compose stop`、`docker compose start`。
+历史试点界面中，管理员可创建项目，在「账号与授权」为登录过的成员分配角色，再到「项目与成员」指定读写、只读或交件权限。新建实例如需使用「项目资料」，还要完成下述空间授权。暂停及再次启动同一实例使用 `docker compose stop`、`docker compose start`。
 
 ## 连接项目资料空间
 
@@ -80,7 +113,7 @@ docker compose -f compose.yaml -f compose.deepseek.yaml up -d --build --no-deps 
 
 ```sh
 docker compose config --quiet
-docker compose build workbench integration
+docker compose build integration
 python3 -B -m unittest discover -s integration -v
 node --test workbench/tests/*.test.mjs
 ```

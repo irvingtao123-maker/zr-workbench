@@ -6,7 +6,7 @@ function claimBlocks(r){
   if(r.missing?.length)notes.push('待补关联　'+r.missing.join('、'));
   const unverified=(r.issue_states||[]).filter(x=>x[1]!=='通过');
   if(unverified.length)notes.push('关联差异尚未通过　'+unverified.map(x=>x[0]).join('、'));
-  if((r.flags||[]).some(x=>['引用有新版','底稿有新版','底稿不一致','入库参数差异'].includes(x))||r.evidence.some(x=>x.newer))
+  if((r.flags||[]).some(x=>['引用有新版','底稿有新版','底稿不一致','入库参数差异','补充材料金额待核'].includes(x))||r.evidence.some(x=>x.newer))
     notes.push('依据已换版或底稿有冲突');
   if(r.state==='送审'&&r.history[0]?.details.action==='补证后再核')notes.push('本次经办意见要求补证');
   return notes;
@@ -27,12 +27,12 @@ function checkAmountHeader(h){
     ['表一合计',t.amount],['表二本金',t.principal],['表二利息',t.interest],['表二诉讼费',t.fee],
     ['表二分项合计',t.components],['表一减表二',t.line_gap],['底稿重算利息',t.recalc],['本金＋重算利息＋费用（待核）',t.calculated]
   ];
-  return '<div class="checkHead"><div class="row"><div>说明书正文 <b>'+esc(money(t.declared))+'</b> 元　'+
+  return '<div class="checkHead"><div class="row"><div>申报明细合计 <b>'+esc(money(t.amount))+'</b> 元　说明书正文 <b>'+esc(money(t.declared))+'</b> 元　'+
     '<span class="checkGap '+(changed?'warn':'muted')+'">'+(changed?'正文减表一 '+esc(money(t.gap))+' 元':'与表一合计一致')+'</span></div>'+
     '<div>'+(canReadFile()&&file?button('下载说明书','download','link',file):'')+
     '<button type="button" id="checkCompare" class="link" aria-controls="checkTotals" aria-expanded="false">核对总额</button></div></div>'+
     '<div id="checkTotals" hidden><dl>'+totals.map(([name,value])=>'<div><dt>'+name+'</dt><dd>'+esc(value==null?'待核':money(value))+'</dd></div>').join('')+'</dl>'+
-    '<div class="row"><small>单位为元。费用横线仅在合计时按零计算。两份底稿的利息只计一次。正式递交金额另按凭证核对。</small>'+
+    '<div class="row"><small>单位为元。费用横线仅在合计时按零计算。同笔多份底稿核对一致后只计一次。正式递交金额另按凭证核对。</small>'+
     button('重新核算','nav','link','checks')+'</div></div>'+
     (transferred.length?'<div class="checkTransfer">受让前利息归属待核 · 两种起息口径相差 <strong>'+esc(transfer)+'</strong>　'+
       '<button type="button" class="link" id="checkTransfers">查看受让 '+transferred.length+' 笔</button></div>':'')+'</div>';
@@ -52,7 +52,7 @@ function checkPrompt(r){
 }
 function renderChecks(h){
   ledger=h;
-  if(!h.lines.length){$('main').innerHTML=pageHead('checks')+'<p class="empty">尚无申报明细。上传申报说明书与计息底稿后自动核对。</p>';return}
+  if(!h.lines.length){$('main').innerHTML=pageHead('checks')+'<p class="empty">尚无申报明细。上传合同、份额凭证和银行回单后自动建档，也可核对已有申报说明书和底稿。</p>';return}
   const checks={
     '有证据缺口':r=>r.missing.length,
     '期间差异':r=>r.flags.some(v=>v.includes('起息日')||v.includes('期间差异')),
@@ -135,12 +135,12 @@ function inspect(r){
   body+=table('title 资料|edition 版次|locator 定位|purpose 证明事项',r.evidence,e=>button('版本','history','link',e.file)+(canReadFile()?button('原件','download','link',e.file):''));
   const fields={action:'建议处理',proposal:'拟调整',principal:'本金',interest:'计息',fee:'费用',proof:'证据'};
   if(r.history.length)body+='<h3>经办与复核记录</h3>'+r.history.map(h=>'<article><b>'+esc(h.state)+' · '+esc(displayTerm(h.actor))+'</b>　'+esc(h.at)+'<br>'+esc(h.reason)+'<small>'+esc(Object.entries(fields).filter(([key])=>h.details[key]).map(([key,name])=>name+'　'+h.details[key]).join(' ／ '))+'</small></article>').join('');
-  const review=user.level==='lawyer'&&r.state==='送审'&&r.history[0]?.actor!==user.login;
+  const review=(user.level==='lawyer'||user.teamWork===true)&&r.state==='送审'&&r.history[0]?.actor!==user.login;
   const submit=canEdit()&&r.state!=='送审';
   if(submit)body+='<label>建议处理<select name="action"><option>保留原值</option><option>建议调整</option><option>补证后再核</option></select></label>'+input('proposal','拟调整内容和金额','text','maxlength="500"')+(r.seq?input('principal','本金核对意见')+input('interest','计息依据和期间意见')+input('fee','费用核验意见')+input('proof','证据核验及缺件说明'):'');
-  if(review)body+='<label>律师复核<select name="state"><option>退回</option><option>保留意见</option><option '+(blocks.length?'disabled':'')+'>通过</option></select></label>';
+  if(review)body+='<label>复核决定<select name="state"><option>退回</option><option>保留意见</option><option '+(blocks.length?'disabled':'')+'>通过</option></select></label>';
   if(submit||review)body+='<label>处理依据及说明<textarea name="reason" rows="3" maxlength="2000" required></textarea></label><small>意见单独留痕，不改变原件和原始金额。</small>';
-  modal(r.seq?'第 '+r.seq+' 笔 · '+r.label:r.kind,'route',body,r.id,submit?'提交律师复核':review?'登记复核意见':'');
+  modal(r.seq?'第 '+r.seq+' 笔 · '+r.label:r.kind,'route',body,r.id,submit?'提交复核':review?'登记复核意见':'');
   const draft=claimDrafts.get(r.id);
   if(draft){
     claimDrafts.delete(r.id);
@@ -165,7 +165,7 @@ function inspect(r){
 }
 async function pack(path,data){
   const res=await api(path,data,true), link=document.createElement('a');
-  link.href=URL.createObjectURL(await res.blob());link.download='中融申报核对材料-内部草稿.zip';link.click();
+  link.href=URL.createObjectURL(await res.blob());link.download='申报核对材料-内部草稿.zip';link.click();
   setTimeout(()=>URL.revokeObjectURL(link.href),60000);
 }
 async function checkAction(a,id){

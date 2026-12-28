@@ -7,7 +7,11 @@ from psycopg.types.json import Jsonb
 BASE=Path.home()/'Library/Application Support/ZRLocalPG'
 ROOT=Path(__file__).resolve().parent
 CONTAINER='zhongrong-opencloud-pilot-integration-1'
-from deployment import PROJECT
+try:
+    from deployment import PROJECT
+except ModuleNotFoundError as e:
+    if e.name!='deployment':raise
+    from local_project_id import PROJECT
 def fetch(scope,known):
     script='expected='+repr(scope)+'\nknown='+repr(known)+'\n'+(ROOT/'cloud_reader.py').read_text()
     r=subprocess.run(['/usr/local/bin/docker','exec','-i',CONTAINER,'python','-'],input=script,text=True,
@@ -81,8 +85,10 @@ def apply(c,p,d):
     c.execute('update hub.binding set members=%s,epoch=%s,healthy=true,checked=clock_timestamp() where project_id=%s',
               (Jsonb(members),stats['epoch'],p))
     # A revoked project member must be rebound manually if later readmitted.
-    allowed=[uid for uid,val in members.items() if val[0] in ('admin','lawyer')]
+    allowed=[uid for uid,val in members.items() if val[0] in ('admin','lawyer') or val==['case_reader','viewer']]
     c.execute('delete from hub.principal where project_id=%s and not (subject=any(%s::text[]))',(p,allowed))
+    if d.get('labels') and (ROOT/'team_labels.sql').is_file():
+        c.execute('select hub.seed_labels(%s)',(Jsonb(d['labels']),))
     return dict(stats)
 
 def cycle(c,p,reader=fetch):

@@ -2,7 +2,7 @@
 import json,hashlib,re
 from pathlib import Path
 from decimal import Decimal as D
-from collections import defaultdict
+from collections import Counter,defaultdict
 from flask import g,abort,request
 import trace_data
 from link_review import review
@@ -87,6 +87,44 @@ def target_revision(rows,key):
     h=build(rows,key,claim_revision=claim)
     return h['rev'],h['stamp']
 
+def signed_originals(rows):
+    """Use current countersigned lines only. An original contract is not a declaration form."""
+    from origin_register import fingerprint
+    approved=[]
+    for r in rows("""select l.id,l.seq,l.label,l.amount,p.name product,s.file,d.facts,
+          q.rev,q.fingerprint,q.fields
+        from zr.line l join zr.sheet s on s.id=l.sheet_id and s.project_id=l.project_id
+        join zr.tranche t on t.id=l.series and t.project_id=l.project_id
+        join zr.product p on p.id=t.plan and p.project_id=t.project_id
+        join desk.origin_claim_draft d on d.project_id=l.project_id and d.evidence=s.file
+        join lateral(select * from desk.origin_review where project_id=d.project_id
+          and number=d.contract_number order by rev desc limit 1) q on true
+        where l.origin='原件复核' and q.state='通过' and not exists(
+          select from jsonb_array_elements_text(q.fields->'versions') files(fid)
+          where not exists(select from zr.version v where v.project_id=l.project_id and v.id=files.fid::uuid
+              and not exists(select from zr.version n where n.prior=v.id)))
+        order by l.seq,l.id""",()):
+        evidence=r['fields'].get('versions',[])
+        if (str(r['file']) not in evidence or fingerprint(r['facts'])!=r['fingerprint']
+                or r['amount']!=D(r['fields']['amount'])):
+            continue
+        approved.append(dict(key='O'+str(r['id']),label=r['label'],amount=r['amount'],
+            state='通过',choice='原件复核',chosen=r['amount'],source=None,rev=r['rev'],
+            product=r['product'],seq=r['seq'],evidence=evidence,
+            revision=digest([r['fingerprint'],r['rev'],r['fields']])))
+    return approved
+
+def payment_flags(leg,proofs,transactions):
+    flags=[]
+    if len(transactions[leg['paid']])>1:flags.append('同一数额多笔付款')
+    origins=defaultdict(set)
+    for proof in proofs:
+        if proof.get('sha256'):origins[proof['sha256']].add(proof['file'])
+    if any(len(files)>1 for files in origins.values()):flags.append('同内容多出处')
+    if leg['matching']=='conflict':flags.append('付款用途冲突')
+    if not proofs:flags.append('缺原件或已换版')
+    return flags
+
 def build(rows,focus=None,*,claim_revision=False,reviewer=None):
     seq=int(focus[1:]) if claim_revision else None
     events=defaultdict(list)
@@ -105,8 +143,11 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None):
         byfile[x['file']].append(x)
         groups[x['fingerprint']].append(x)
         if x['seq']:seqs[x['seq']].append(x)
-    h=trace_data.data(rows)
-    bills=rows("""select l.seq,l.id,l.label,l.amount,l.principal,l.interest,l.fee,s.file,s.declared from line l join sheet s on s.id=l.sheet_id order by l.seq""",())
+    bills=rows("""select l.seq,l.id,l.label,l.amount,l.principal,l.interest,l.fee,s.file,s.declared
+        from line l join sheet s on s.id=l.sheet_id
+        where l.origin is distinct from '原件复核' order by l.seq""",())
+    if len({l['seq'] for l in bills})!=len(bills) or len({l['file'] for l in bills})>1:
+        abort(409,'申报说明书或明细序号不唯一，请先核对适用版本')
     from semantic import MODEL,codes
     reviews,profiles=current_reviews(rows,active)
     roles={fp:role for fp,(role,_) in profiles.items()}
@@ -146,7 +187,28 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None):
         return row
     def take(refs):
         for x in refs:consumed.add(x['fingerprint'])
-    legs={l['seq']:l for l in h['legs']} if h else {}
+    legs={};reports={};transactions=defaultdict(set);expected=0
+    for series in trace_data.mapped_series(rows):
+        if claim_revision and seq not in series['sequences']:continue
+        expected+=len(series['sequences'])
+        try:h=trace_data.data(rows,series['id'])
+        except ValueError:continue  # incomplete mappings still count toward required coverage
+        if not h:continue
+        for leg in h['legs']:
+            legs[leg['seq']]=leg
+            transactions[leg['paid']].add(leg['tx'])
+        for report in h['reports']:reports[report['id']]=report
+    # Completeness is measured over all visible workbooks, even on the fast
+    # single-claim submission path. Only the current row's evidence is priced.
+    if claim_revision:
+        workbook_files={x['file'] for x in rows("""select distinct file from desk.fact_source
+              where kind='底稿利息' and seq<>0""",())}
+    else:
+        workbook_files={x['file'] for items in seqs.values() for x in items if x['kind']=='底稿利息'}
+    if bills:
+        from claims import current_workbooks
+        current,gap=current_workbooks(lambda sql: rows(sql,()),{l['id'] for l in bills})
+        workbook_files.update(r['file'] for r in current)
     for l in bills:
         if claim_revision and l['seq']!=seq:continue
         i=l['seq'];ref=seqs[i];take(ref)
@@ -155,11 +217,13 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None):
         books=[x['amount'] for x in ref if x['kind']=='底稿利息']
         valid=all(name in fields and fields[name]['file']==l['file'] and fields[name]['amount']==l[col] for name,col in
                [('申报金额','amount'),('本金','principal'),('利息','interest'),('诉讼费','fee')])
-        if not valid or len(books)!=2:flags.append('缺原件或已换版')
+        complete=not gap and bool(books) and len(books)==len(workbook_files) and {x['file'] for x in ref if x['kind']=='底稿利息'}==workbook_files
+        if not valid or not complete:flags.append('缺原件或已换版')
+        if complete and len(set(books))>1:flags.append('底稿利息不一致')
         if l['fee']:flags.append('费用凭证待核')
         components=l['principal']+l['interest']+(l['fee'] or D(0))
         opts={'表一原列':l['amount'],'表二分项':components}
-        if len(books)==2 and books[0]==books[1]:opts['底稿重算']=l['principal']+books[0]+(l['fee'] or D(0))
+        if complete and None not in books and len(set(books))==1:opts['底稿重算']=l['principal']+books[0]+(l['fee'] or D(0))
         add('L'+str(i),'#'+str(i)+' '+l['label'],'申报',l['amount'] if valid else None,ref,flags,opts,
             legs[i]['proofs'] if i in legs else [],dict(id=l['id'],seq=i,components=components,delta=l['amount']-components))
     if claim_revision:
@@ -169,19 +233,20 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None):
     declarations=[x for x in src if x['kind']=='申报债权总额' and bills and x['file']==bills[0]['file']]
     take(declarations)
     declared=declarations[0]['amount'] if len(declarations)==1 else None
-    add('S','说明书正文与表一','总额',declared,declarations,
-        ['缺原件或已换版'] if declared is None else ['正文与表一差额'] if declared!=total else [],
-        {'保留正文':declared,'采用表一':total},extra=dict(table=total,lines=digest(bills)))
+    if bills:
+        add('S','说明书正文与表一','总额',declared,declarations,
+            ['缺原件或已换版'] if declared is None else ['正文与表一差额'] if declared!=total else [],
+            {'保留正文':declared,'采用表一':total},extra=dict(table=total,lines=digest(bills)))
+    repeated=Counter(l['tx'] for l in legs.values())
     for i,l in legs.items():
         proofs=[x for x in l['proofs'] if x['role']=='银行影像']
         ref=[x for p in proofs for x in byfile[p['file']] if x['raw'].replace(',','')==format(l['paid'],'.2f')]
         take(ref)
-        flags=['同一数额多笔付款','同内容多出处']
-        if l['matching']=='conflict':flags.append('付款用途冲突')
-        if not proofs:flags.append('缺原件或已换版')
+        flags=payment_flags(l,proofs,transactions)
+        if repeated[l['tx']]>1:flags.append('同一流水关联多笔，核对分摊')
         add('P'+str(i),'#'+str(i)+' · '+l['paid_at'],'去账',l['paid'],ref,flags,{'仅认去账':l['paid']},proofs,
             dict(tx=l['tx'],memo=l['memo'],contract=l['number'],images=l['images'],link=l['matching']))
-    for r in (h or {}).get('reports',[]):
+    for r in reports.values():
         ref=[x for x in byfile[r['file']] if x['amount']==r['total']]
         take(ref)
         add('R'+str(r['id']),r['end']+' · 计划整体','季末运用',r['total'],ref,
@@ -245,19 +310,22 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None):
         return detail
     metrics=[]
     def measure(name,values,expected):
+        if not expected:return
         complete=len(values)==expected and expected>0 and None not in values
         metrics.append(dict(name=name,count=len([v for v in values if v is not None]),expected=expected,
                             amount=sum(values,D(0)) if complete else None))
     lines=[x for x in facts if x['kind']=='申报']
-    measure('正文列示',[declared],1)
+    measure('正文列示',[declared],int(bool(bills)))
     measure('表一申报',[x['amount'] for x in lines],len(bills))
     for kind in ('本金','利息','诉讼费'):
         measure(kind+' · 列明项',[x['amount'] for x in src if x['seq'] and x['kind']==kind and (kind!='诉讼费' or x['amount'] is not None)],
                 len(bills) if kind!='诉讼费' else sum(l['fee'] is not None for l in bills))
     measure('表二分项',[l['principal']+l['interest']+(l['fee'] or D(0)) for l,x in zip(bills,lines) if x['amount'] is not None],len(bills))
-    measure('专项去账 · 非入账',[x['amount'] for x in facts if x['kind']=='去账' and not any(t in x['flags'] for t in ('引用有新版','缺原件或已换版'))],3)
+    measure('专项去账 · 非入账',[x['amount'] for x in facts if x['kind']=='去账' and not any(t in x['flags'] for t in ('引用有新版','缺原件或已换版','同一流水关联多笔，核对分摊'))],expected)
     measure('全批复核采用',[x['chosen'] for x in lines if x['state']=='通过'],len(bills))
-    return dict(metrics=metrics,facts=facts,total=len(src),unique=len(groups),advice=advice,
+    approved=signed_originals(rows)
+    measure('原件复核 · 已确认申报',[x['amount'] for x in approved],len(approved))
+    return dict(metrics=metrics,facts=facts,approvedOrigins=approved,total=len(src),unique=len(groups),advice=advice,
            modelCount=sum('judgement' in x for x in facts),groupCount=sum(x['kind']=='候选组' for x in facts))
 
 def install_govern(app,rows,one,guard,field,audit,content):
@@ -298,7 +366,7 @@ def install_govern(app,rows,one,guard,field,audit,content):
                 if h['state'] not in ('通过','排除'):abort(409)
             elif h['state']!='送审':abort(409)
             elif h['history'][0]['actor']==g.name:abort(403)
-        if state=='通过' and ('副本复核意见不一致' in h['flags'] or h['choices'].get(choice) is None or '引用有新版' in h['flags'] or '缺原件或已换版' in h['flags']):
+        if state=='通过' and ('副本复核意见不一致' in h['flags'] or h['choices'].get(choice) is None or '引用有新版' in h['flags'] or '缺原件或已换版' in h['flags'] or '同一流水关联多笔，核对分摊' in h['flags']):
             abort(409,'缺金额或依据已变化，请退回核查')
         if state in ('送审','通过'):
             for k in {x['file'] for x in h['sources']+h['proofs']}:

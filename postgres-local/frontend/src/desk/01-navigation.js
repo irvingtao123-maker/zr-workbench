@@ -4,15 +4,17 @@ const casePages={
  disposal:['资产处置',['调查记录','权属登记','权利负担','处置成交','处置回款'],'从调查记录核实权属和负担，成交后单独登记回款。'],
  valuation:['资产估值',['评估'],'选择已核实的权属记录，按评估报告登记日期、估值与依据。'],
  procedure:['法律行动',['委托授权','沟通','会议通知','改期通知','会议结果','通报定稿','送达登记','内部移交'],'按原件记录委托、会议、送达与交接。期限以最新通知为准。'],
- opinion:['初步法律判断',['律师意见'],'从已复核的反馈、会议结果或调查材料出发，记录判断依据，交由律师独立复核。']
+ opinion:['初步法律判断',['律师意见'],'从已复核的反馈、会议结果或调查材料出发，记录判断依据，交由另一位项目成员独立复核。']
 };
 function displayTerm(value){
  if(value==null)return value;
+ if(typeof user!=='undefined' && user?.roster && Object.hasOwn(user.roster,value))return user.roster[value];
+ if(value==='system_auto')return '系统自动登记';
  return String(value)
    .replace(/Vision 与 PP-OCRv6 局部复读同值/g,'两种方式识别的数字一致')
    .replace(/仅 Vision 读数或两次读数冲突/g,'只有一次识别结果或两次读数不一致')
    .replace(/局部复读与整页结果不一致/g,'局部与整页的识别结果不一致')
-   .replace(/oc_zhongrong/g,'项目经办人')
+   .replace(/^oc_[a-z0-9_]+$/i,id=>id===user?.login?(roles[user.level]||'项目成员'):id)
    .replace(/opencloud/gi,'云盘')
    .replace(/postgresql/gi,'工作台')
    .replace(/deepseek(?:[- ]?v?\d+(?:\.\d+)*)?(?:[- ]?(?:pro|chat|reasoner))?/gi,'自动分析')
@@ -39,26 +41,28 @@ function pageHead(key,actions=''){
    return '<div class="pageHead fileHeading"><div class="fileTitle"><h1>项目资料</h1>'+heading+'</div><div class="tools">'+back+actions+'</div></div>';
  }
  const links=tabs.filter(([id])=>id!==key).map(([id,name])=>
-    button(id===group?'‹ 返回'+name:name,'nav','link',id)).join('');
+    id==='board'||id==='log' ? iconButton(id==='log'?'history':'file-output',name,'nav','link quietAction',id)
+                 : button(id===group?'‹ 返回'+name:name,'nav','link',id)).join('');
  const sub=key!==group?tabs.find(([id])=>id===key)?.[1]:'';
  return '<div class="pageHead"><div class="fileTitle"><h1>'+projectTitle(key)+'</h1>'+
    (sub?'<span class="fileCrumb">'+esc(sub)+'</span>':'')+'</div><div class="tools">'+
    (links?'<nav class="subnav" aria-label="'+projectTitle(key)+'相关操作">'+links+'</nav>':'')+actions+'</div></div>';
 }
 function shell(){
-  document.title='中融信托 · 项目工作台';
+  document.title=[catalog?.items.find(x=>x.id===selectedProject)?.title,'项目工作台'].filter(Boolean).join(' · ');
   const entries=user.level==='guest'?[['',[['shares','脱敏共享','files']]]]:projectGroups;
   const menu=entries.map(([name,group])=>{
     const links=group.filter(([key])=>canVisit(key)).map(([key,title,icon])=>
-     '<button type="button" data-action="nav" data-id="'+key+'"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-'+icon+'"/></svg>'+title+'</button>');
+     iconButton(icon,title,'nav','',key));
     return links.length?(name?'<small>'+name+'</small>':'')+links.join(''):'';
   }).join('');
-  const chooser=catalog?'<select id="projectSelect" aria-label="切换项目">'+catalog.items.filter(x=>!x.trial||revealTrials||x.id===selectedProject).map(x=>'<option value="'+esc(x.id)+'"'+(x.trial&&x.id!==selectedProject?' data-trial="1"':'')+(x.id===selectedProject?' selected':'')+'>'+esc(x.title)+'</option>').join('')+(catalog.create?'<option value="new">＋ 新建项目</option>':'')+(catalog.items.some(x=>x.trial)?'<option value="trials">'+(revealTrials?'收起验收项目':'查看验收项目')+'</option>':'')+'</select>':'中融信托';
-  app.innerHTML='<header><strong>'+chooser+'<span>项目工作台</span></strong><span class="identity">'+
-    (user.cloud?'':esc(displayTerm(user.login))+' · ')+roles[user.level]+'</span>'+
-    (user.level==='admin'?button('账号与权限','nav','','accounts'):'')+
-    (user.cloud?'':button('改密','password'))+button('退出','logout')+'</header>'+
+  const chooser=catalog?'<select id="projectSelect" aria-label="切换项目">'+catalog.items.filter(x=>!x.trial||revealTrials||x.id===selectedProject).map(x=>'<option value="'+esc(x.id)+'"'+(x.trial&&x.id!==selectedProject?' data-trial="1"':'')+(x.id===selectedProject?' selected':'')+'>'+esc(x.title)+'</option>').join('')+(catalog.create?'<option value="new">＋ 新建项目</option>':'')+(catalog.items.some(x=>x.trial)?'<option value="trials">'+(revealTrials?'收起验收项目':'查看验收项目')+'</option>':'')+'</select>':'';
+  const brand='<svg aria-hidden="true" width="26" height="26" viewBox="0 0 30 30">'+
+    '<path fill="#9ce7d8" d="M2 7L15 1l13 6-13 6z"/><path fill="#45c8b6" d="M2 11.3l13 6 13-6v5.3l-13 6-13-6z"/>'+
+    '<path fill="#f5fffe" d="M2 19.9l13 6 13-6v3.25L15 29 2 23z"/></svg>';
+  app.innerHTML='<header class="deskHeader"><strong>'+brand+'项目工作台</strong>'+chooser+'<div id="personMenu"></div></header>'+
     '<div id="work"><aside aria-label="项目导航">'+menu+'</aside><main></main></div>';
+  mountPerson();
   if(catalog)$('#projectSelect').onchange=e=>{
     const id=e.target.value;e.target.value=selectedProject;
     if(id==='trials'){
@@ -121,11 +125,25 @@ function nodeSummary(n){
   if(n.supplements?.length)links.push(n.supplements.length+' 份补件待核');
   if(redo)links.push(redo+' 项退回或需重核');
   if(waiting)links.push(waiting+' 项待复核');
-  if(active)links.push(active+' 项未结');
-  if(verify)links.push(verify+' 项待核实');
+  if(active+verify)links.push((active+verify)+' 项未结'+(verify?'（'+verify+' 项待核实）':''));
   if(n.updates?.length)links.push(n.updates.length+' 条进展');
   if(links.length)return links.join(' · ');
   if(records.length)return records.length+' 条办理记录';
   if(tasks.length)return tasks.length+' 项任务已完成';
-  return '查看核查步骤';
+  return '';
+}
+
+let unmountPerson;
+function mountPerson(){
+ unmountPerson?.();
+ const links=[];
+ if(user.team||user.level==='admin'||user.cloud&&user.level==='operator')links.push(['个人资料','teamSettings']);
+ if(user.team)links.push(['修改密码','teamPassword']);
+ else if(!user.cloud)links.push(['修改密码','password']);
+ else links.push(['账号与安全','ownerInfo']);
+ if(selectedProject&&catalog?.create&&catalog.items.find(x=>x.id===selectedProject)?.canGrant!==false)links.push(['复核授权','reviewers']);
+ if(user.level==='admin'||user.teamOwner)links.push(['团队管理','nav','accounts']);
+ links.push(['退出登录','logout']);
+ unmountPerson=DeskArchive.profile($('#personMenu'),user.display||displayTerm(user.login),user.teamOwner?'项目管理员':user.teamWork?'项目成员':user.level==='reader'?'全卷只读':roles[user.level],links,
+ (a,id)=>action({dataset:{action:a,id}}).catch(e=>say(e.message)));
 }

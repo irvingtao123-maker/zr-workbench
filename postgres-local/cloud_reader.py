@@ -76,10 +76,10 @@ users={}
 for row in db.execute("select id,role,status from biz_users where status='active'"):
     actor=dict(row)
     projects=m.business._projects(db,actor,pid)
-    if projects:users[row['id']]=[row['role'],projects[0]['access']]
+    if projects and not projects[0]["archived"]:users[row['id']]=[row['role'],projects[0]['access']]
 for k,f in files.items():
     pol=m._policy(db,pid,k)
     f['sha']=hashes[k]
     f['acl']=sorted(uid for uid,(role,_) in users.items() if m._visible({'id':uid,'role':role},pol))
     f['visibility']=pol['visibility'] if pol else 'internal'
-print(json.dumps(dict(scope=scope,users=users,files=files)))
+print(json.dumps(dict(scope=scope,users=users,labels={r[0]:r[1] for r in db.execute("select id,name from biz_users") if r[0] in users},files=files)))

@@ -10,13 +10,36 @@
 (cd frontend && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
 ./db py release_manifest.py --build
 ./db py release_manifest.py --check
-./db py -m unittest support.test_support test_release_vectors test_local_boundaries test_cloud_boundaries test_deployment test_ops_watch
+./db py regression_suite.py
 ./db py test_semantic.py
 ./db py test_cloud_archive.py
-./db py -m unittest test_disaster
 ```
 
-构建会生成 `desk.js`、`cloud.js` 和本地发布清单。清单用于校验文件漂移。最后一项在临时目录启动独立的 PostgreSQL 16，使用合成数据验证备份和恢复，要求本机具备 `/opt/homebrew/opt/postgresql@16/bin`。独立运行云盘测试仅验证读取权限。在私有副本上运行的全流程验收需要另行提供授权夹具，仓库不含真实快照和原始导入程序。
+离线回归入口 `./db py regression_suite.py` 串行执行前端测试、构建一致性检查及后端隔离测试，覆盖 ZR-01 至 ZR-25。需要可执行的 `soffice` 生成合成旧版 Excel 流水。可通过环境变量 `ZR_BLANK_FORM_FIXTURE` 传入已确认清空的本机 Word 双表样张，缺省时仅跳过此项兼容性检查。测试失败或其他跳过会返回非零状态。该入口不会运行下方两条单独的专项验证，也不会代替页面验收。
+
+申报和上传的回归见 `test_claim_safeguards.py`、`test_intake_archive.py`，跟进和底稿见 `test_workflow19.py`，角色、回款及备份见 `test_records19.py`、`test_disaster.py`，穿透凭证换版见 `test_trace_lifecycle.py`。前端回归在 `frontend/test/*.test.mjs`。旧回款缺付款人或收款人时，律师可在办理记录退回或撤回，经办人从最近一版选择“补证重报”，沿用原流水号，经独立复核后计入核对表。
+
+构建会生成 `desk.js`、`cloud.js` 和本地发布清单。清单用于校验文件漂移。`test_disaster` 和 `test_builder_grants` 在临时目录启动独立的 PostgreSQL 16，使用合成数据验证备份恢复与分摊入账，要求本机具备 `/opt/homebrew/opt/postgresql@16/bin`。独立运行云盘测试仅验证读取权限。在私有副本上运行的全流程验收需要另行提供授权夹具，仓库不含真实快照和原始导入程序。
+
+## 浏览器验收顺序
+
+1. 登录本机工作台，新建空白验收项目，确认项目名称、案卷数和权限。服务账号能同步项目资料时，个人账号仍需单独核实目录权限。独立项目不显示其他项目的云盘入口。
+2. 从“项目资料”上传脱敏合同、份额确认或转让依据及去账凭证。旧申报成品、手工台账、计息底稿留在项目外独立对照。上传跟进材料时可勾选仅本机解析。待自动处理结束，从“债权申报”逐笔核对。验收助手 `frontend/test/local-acceptance.mjs` 仅读取本机登录页面，先保存页面结果再比较答案。
+3. 客户缺少匿名代号时，在“如何补充匿名客户代号”下载清单。仅用有依据的完整合同编号和稳定代号填写，再经上传入口补交。付款人需要流水单独支持，转让双方和起息依约核实。不同意见须留待核。
+4. 在隔离项目测试经办人与复核律师。先核对分摊余额，提交后金额预留。退回后释放，复核通过后等正式台账与原件、份额、付款、费用和起息区间一致。全额受让的分次付款按对价分摊，支付给转让方，不能记为信托专户进账。部分或多次转让不自动确权。
+5. 独立上传已核为空的适用表式。逐户导出复核版并回读正文和明细，比较到分。清空的成品表式仅供兼容性测试。用另一个浏览器会话验证撤权、任务和数据变动。不得使用实际律师身份模拟签核。
+
+## 同一份源码离线复建
+
+在本目录执行，使用与当前锁文件匹配的 npm 缓存。构建器不会下载缺少的包。缓存位于默认的 `~/.npm` 时可以省略环境变量。本次本机验证使用 Node.js 24 和 npm 11。
+
+```sh
+npm_config_cache="/填写本机已有的npm缓存目录" python3 -B cloud7/reproduce.py
+```
+
+构建器按白名单从当前工作树读取源码，在两个独立空目录分别执行离线依赖安装、前端构建、测试和发布校验。结束时删除临时目录。两个发布目录必须逐文件相同，清单中列出每个环境适配及来源。输出中的 `source_signature` 覆盖本次复建输入，`shared_sha256` 覆盖本地和发布包共用的业务与页面文件，`overlay_signature` 覆盖实际发布内容及清单。`workspace_assets_match` 比较工作树中预先生成的前端文件，未构建的干净目录会显示 false。复建不写暂存区，未提交的源码不会自动进入远程仓库。
+
+`cloud7/local-preview.py --install` 为本机已有安装同步四份前端回归测试，复制前后分别运行测试。生产增量包排除测试文件。构建器静态检查子库升级脚本，主库不补建复核影子账号，已登记项目和预置空槽须匹配根项目。验收库带有复制过来的子库映射时停止。既有同名账号如角色、归属或启用状态不符，也会停止。各库独立提交，失败后应先核对每个库的版本。此验证不连接数据库、模型或云端，不代替线上验收。
 
 ## 部署主机上的配置
 

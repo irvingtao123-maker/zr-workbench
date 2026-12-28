@@ -1,9 +1,39 @@
 function modal(title,action,html,id='',save='保存'){
-  dialog.innerHTML='<div class="row"><h2>'+esc(title)+'</h2>'+button('关闭','close','link')+'</div><form data-form="'+action+'" data-id="'+esc(id)+'">'+html+'<p class="error" role="alert"></p>'+(save?'<button class="primary">'+save+'</button>':'')+'</form>';
+  dialog.innerHTML='<div class="row dialogTitle"><h2>'+esc(title)+'</h2>'+iconButton('close','关闭','close','link')+'</div><form data-form="'+action+'" data-id="'+esc(id)+'">'+html+'<p class="error" role="alert"></p>'+(save?'<button class="primary">'+save+'</button>':'')+'</form>';
+  dialog.scrollTop=0;
   dialog.showModal();
 }
 const level='<label>权限<select name="level"><option value="reader">内部只读</option><option value="operator">经办人</option><option value="lawyer">复核律师（须核实身份）</option></select></label>';
+function newTeamPassword(){
+  return pass+input('confirm','再输入一次新密码','password','required maxlength="128" autocomplete="new-password"');
+}
+function showRecovery(){
+  modal('重置团队账号密码','teamRecover','<p>请输入固定登录账号和本人的一次性恢复码。重置后请保存新恢复码。</p>'+
+    account+input('recovery','离线恢复码','password','required maxlength="80" autocomplete="off"')+newTeamPassword(),'','重置密码');
+}
+function clearTeamDialog(){
+  dialog.close();dialog.replaceChildren();
+}
+dialog.addEventListener('close',()=>{
+  if(!dialog.open&&dialog.querySelector('form[data-form^="team"]'))dialog.replaceChildren();
+});
 async function action(b){
+  if(b.dataset.action==='ownerInfo')return modal('账号与安全','','<p>该账号兼作本机统一登录的管理身份。改密需同步更新服务凭据，请由部署管理员办理。</p>','','');
+  if(['teamCreate','teamRole','teamReset','teamEnable','teamDisable'].includes(b.dataset.action)){
+    const op=b.dataset.action,id=b.dataset.id;
+    const choose='<label>项目权限<select required name="level"><option value="">请选择权限</option><option value="reader">全卷只读</option><option value="lawyer">项目成员（可编辑和复核）</option></select></label>';
+    const title={teamCreate:'新增成员',teamRole:'调整权限',teamReset:'重置密码',teamEnable:'启用成员',teamDisable:'停用成员'}[op];
+    const info=op==='teamCreate'?account+input('display','姓名','text','required maxlength="20"')+input('email','邮箱（选填）','email','maxlength="254"')+choose+newTeamPassword():
+      op==='teamRole'?choose:op==='teamReset'?newTeamPassword()+'<p>旧密码和恢复码将失效。</p>':
+      '<p>'+(op==='teamEnable'?'按原有权限恢复项目访问。':'撤销本项目访问，保留历史记录和其他项目权限。')+'</p>';
+    return modal(title+(id?' · '+esc(id):''),op,info,id,'确认');
+  }
+  if(b.dataset.action==='teamRecover')return showRecovery();
+  if(b.dataset.action==='teamSettings')return modal('个人资料','teamDisplay',
+    '<p>登录账号　'+esc(user.login)+'（固定）</p>'+input('display','显示名','text','required maxlength="20" value="'+esc(user.display)+'"')+
+    '<small>仅修改显示名称，登录账号保持不变。</small>','','保存显示名');
+  if(b.dataset.action==='teamPassword')return modal('修改密码','teamPassword',
+    '<p>工作台和云盘共用此密码。修改后需重新登录。</p>'+input('old','当前密码','password','required autocomplete="current-password"')+newTeamPassword(),'','修改并退出');
   const {action:a,id}=b.dataset;
   if(['followNode','followLog','followEntry'].includes(a)){
     if(dialog.open)dialog.close();
@@ -36,6 +66,7 @@ async function action(b){
   if(a==='close')return dialog.close();
   if(a==='nav'){
     if(id==='trace'&&b.closest?.('aside'))filters.delete('traceView');
+    if(id==='tasks'&&b.closest?.('aside'))filters.delete('tasks');
     // Overview totals cover every line. Side navigation still restores the last working filter.
     if(b.closest?.('.homeSheet')){
       if(id==='checks'){filters.delete('checkIssues');checkFilter='全部';checkSearch=''}
@@ -45,7 +76,12 @@ async function action(b){
   }
   if(a==='openReview')return openReview(id);
   if(a==='openClaim'){if(dialog.open)dialog.close();return inspectClaim(id)}
-  if(a==='taskRange'){filters.set('tasks',{range:id});return nav('tasks')}
+  if(a==='taskRange'){
+    filters.set('tasks',id==='全部未结'?{}:{range:id});
+    await nav('tasks');
+    if(current==='tasks')$('#currentWork')?.scrollIntoView();
+    return
+  }
   if(a==='reviewRange'){filters.set('review',{state:id,source:'procedure'});return nav('review')}
   if(a==='openSchedule'){if(dialog.open)dialog.close();await nav('log');if(current==='log')return practiceAction('bizShow',id);return}
   if(a==='openIssue'){
@@ -63,6 +99,13 @@ async function action(b){
     return;
   }
   if(a==='prev'||a==='next'){page+=a==='next'?1:-1;list();if(current==='files')$('.fileBar').scrollIntoView({block:'start'});return}
+  if(a==='reviewers'){
+    const {items}=await api('project-reviewers');
+    return modal('当前项目 · 复核授权','',items.length?items.map(x=>'<article>'+esc(displayTerm(x.login))+'　'+button(x.granted?'撤销授权':'授权律师',x.granted?'removeReviewer':'grantReviewer','link',x.login)+'</article>').join(''):'<p>暂无已启用的复核律师，请管理员先登记律师账号。</p>','','')
+  }
+  if(['grantReviewer','removeReviewer'].includes(a)){
+    await api('project-reviewers',{login:id,enabled:a==='grantReviewer'});dialog.close();say('本项目复核权限已更新');return
+  }
   if(a==='password')return modal('修改密码并退出','password',input('old','当前密码','password')+pass);
   if(a==='create')return modal('新增内部账号',a,account+level.replace('<select name="level">','<select name="level"><option value="guest">共享访客（仅脱敏稿）</option>')+pass);
   if(a==='role')return modal('调整权限 · '+id,a,level+'<p>保存后该账号需重新登录。</p>',id);
@@ -113,15 +156,15 @@ async function action(b){
         (n.excerpt?'<blockquote>'+esc(n.excerpt)+'</blockquote>':'')+
         '<div class="noteBody">'+esc(n.body)+'</div>'+(view?'<div class="sourceRegion"></div>':'')+'</article>';
     }).join('');
-    const fields=canEdit()?'<label>追加批注<textarea required rows="3" name="body" maxlength="2000"></textarea></label>'+
+    const fields=canSubmitCase()?'<label>追加批注<textarea required rows="3" name="body" maxlength="2000"></textarea></label>'+
       '<details class="noteDetails"'+(a==='clauseNote'?' open':'')+'><summary>定位、摘录和标签</summary>'+
       input('locator','原件位置','text','maxlength="160" placeholder="第 3 页、合同条款或单元格"')+
       '<label>原文摘录<textarea rows="2" name="excerpt" maxlength="800"></textarea></label>'+
       input('tags','内部标签','text','maxlength="240" placeholder="用逗号分隔，最多 8 个"')+
       '<small>批注仅供内部核对，引用原件需另行登记证据。</small></details>':'';
     modal('内部批注','notes','<p><b>'+esc(h.title)+'</b> · 第 '+h.edition+' 版'+(h.latest?'':' · 历史版本')+(canReadFile()?button('本版原件','download','link',id):'')+'</p>'+
-      (entries||'<p>暂无批注</p>')+fields,id,canEdit()?'追加':'');
-    if(a==='clauseNote'&&canEdit()){
+      (entries||'<p>暂无批注</p>')+fields,id,canSubmitCase()?'追加':'');
+    if(a==='clauseNote'&&canSubmitCase()){
       if(!h.latest){say('此版本已有新版，请核对现版。');return}
       const form=dialog.querySelector('form');
       form.elements.locator.value=b.dataset.locator;
@@ -149,6 +192,41 @@ async function action(b){
 }
 async function submit(f){
   const {form:a,id,rev}=f.dataset,d=Object.fromEntries(new FormData(f));
+  if(['teamCreate','teamRole','teamReset','teamEnable','teamDisable'].includes(a)){
+    const result=await api('admin/member',{...d,login:id||d.login,action:a.slice(4).toLowerCase()});
+    clearTeamDialog();
+    if(result.recovery)modal('保存一次性恢复码','teamReceipt','<p>请单独安全交给本人。关闭后无法再查看。</p><code class="personCode">'+esc(result.recovery)+'</code>'+button('已保存','close'),'','');
+    else say(result.pending?'正在同步权限，请稍后刷新':'已暂停项目访问');
+    return nav('accounts');
+  }
+  if(a==='teamDisplay'){
+    const result=await api('team/display',d);
+    user.display=result.display;
+    if(user.roster)user.roster[user.login]=user.display;
+    mountPerson();
+    clearTeamDialog();return;
+  }
+  if(a==='teamPassword'){
+    const confirmed=await api('team/password',d);
+    clearTeamDialog();return explicitLogout(confirmed);
+  }
+  if(a==='teamRecover'){
+    const result=await api('team/recover',d);
+    sessionStorage.setItem('zr-reauth','1');
+    return modal('密码已重置','teamReceipt','<p>旧恢复码已失效。请单独离线保管新恢复码，关闭后无法再次查看。</p>'+
+      input('receipt','新恢复码','text','readonly autocomplete="off" value="'+esc(result.recovery)+'"')+
+      button('已保存，返回登录','close'),'','');
+  }
+  if(a==='originDecision'){
+    const query=f.dataset.query;
+    if(f.dataset.due){
+      const v=originSplit(f);
+      if(v.left!==0n)throw Error(v.message);
+      d.allocations=v.allocations
+    }
+    await api(query,{...d,number:id,rev:Number(rev),fingerprint:f.dataset.fingerprint});
+    dialog.close();await nav(current);say('处理意见已记录');return
+  }
   if(a==='createProject'){
     const result=await api('projects',{title:d.title});
     await switchProject(result.id);return;
@@ -198,7 +276,7 @@ async function busy(b,fn){
   b.disabled=true;try{await fn()}catch(e){if(b.isConnected||e.message!=='会话已变化')say(e.message)}finally{b.disabled=false}
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(b)busy(b,()=>action(b))});
-document.addEventListener('submit',e=>{e.preventDefault();busy(e.target.querySelector('button.primary'),()=>submit(e.target))});
+document.addEventListener('submit',e=>{e.preventDefault();const save=e.target.querySelector('button.primary');if(save&&!save.disabled)busy(save,()=>submit(e.target))});
 window.addEventListener('pagehide',()=>{releaseSession();resetView();app.replaceChildren()});
 window.addEventListener('pageshow',e=>{if(e.persisted)signIn()});
 let last=Date.now();

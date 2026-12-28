@@ -13,10 +13,16 @@ def cases():
         ('技术文件.txt','无归档依据',None)]:
         r=filing.classify(name,[],{1:{'boxes':[{'text':body}]}})
         assert (r['code'] if r['status']=='classified' else None)==code,(name,r)
-    with patch('filing.model.ask',return_value=['0101']) as ask,patch('semantic_worker.enabled',return_value=True):
+    # A checkout has no customer deployment file. Exercise both authorization paths
+    # without inheriting the operator's live settings or invoking any external model.
+    with patch('deployment.SETTINGS',{}),patch('filing.model.ask') as denied:
+        filing.classify('文件.txt',[['行','中融信托份额确认书','正文']],{},allow_model=True)
+        denied.assert_not_called()
+    with patch('deployment.SETTINGS',{'private_exclusion':'示意排除'}),patch('filing.model.ask',return_value=['0101']) as ask,patch('semantic_worker.enabled',return_value=True):
         row=filing.classify('文件.txt',[['行','中融信托份额确认书 1234567 王某','正文']],{},allow_model=True)
         assert row['code']=='0103' and ask.call_count==1 and '1234567' not in str(ask.call_args)
         filing.classify('测试.txt',[['行','中融信托合同','正文']],{},allow_model=True)
+        filing.classify('示意排除.txt',[['行','中融信托合同','正文']],{},allow_model=True)
         assert ask.call_count==1
     try:filing.model.payload([['信托合同','OCR',['敏感原文'],[]]])
     except ValueError:pass

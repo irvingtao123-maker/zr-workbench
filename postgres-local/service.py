@@ -21,7 +21,7 @@ host='127.0.0.1:19312'
 root=Path(__file__).resolve().parent
 def db(database=None):
     return psycopg.connect(dbname=database,user='zr_web',row_factory=dict_row,connect_timeout=4,
-        options='-c statement_timeout=8000 -c lock_timeout=3000 -c search_path=pg_catalog,zr')
+        options='-c jit=off -c statement_timeout=8000 -c lock_timeout=3000 -c search_path=pg_catalog,zr')
 
 def one(q,args=()):
     return g.c.execute(q,args).fetchone()
@@ -37,10 +37,22 @@ def password():
     if len(value.strip())<12:abort(400,'密码至少需要 12 个字符')
     return ph.hash(value)
 def audit(action,target=None):
-    g.c.execute('insert into desk.log(actor,action,target,project_id) values(%s,%s,%s,%s)',
-        (g.user['login'],action,target,g.user['project_id']))
+    g.c.execute('insert into desk.log(actor,action,target,project_id,principal_login) values(%s,%s,%s,%s,%s)',
+        (g.user['login'],action,target,g.user['project_id'],g.get('principal_login') or g.user['login']))
 def guard(*levels):
-    if g.user['level'] not in levels:abort(403)
+    if g.get('team_work') and request.endpoint=='upload' and 'relative' not in request.form:abort(403)
+    if g.user['level'] in levels:return
+    if 'admin' in levels and g.get('team_owner') and not g.get('shadow') and request.endpoint in (
+            'accounts','manage','preview','share','release_review','shares','read_share','revoke'):
+        return
+    if g.get('team_work') and not g.get('shadow') and {'operator','lawyer'}.intersection(levels):
+        return
+    abort(403)
+
+def handler_sql(statement):
+    if not (g.get('team_work') or g.get('directory_admin')):return statement
+    return statement.replace("level in ('admin','operator')","login in (select hub.handlers())")
+
 def check_pwd(h,s):
     try:return ph.verify(h,s)
     except VerifyMismatchError:return False
@@ -56,16 +68,22 @@ def oc_ready():
 
 @app.get('/admin')
 @app.get('/local')
+@app.get('/recover')
 @app.get('/signed-out')
 @app.get('/')
-def index():return send_file(Path(__file__).parent/'desk.html')
-@app.get('/<any("desk.js","desk.css","practice.js","cloud.js","flow.js"):name>')
+def index():
+    if request.path=='/admin' and app.config.get('TEAM_ACCOUNTS'):
+        from flask import redirect
+        return redirect(cloud_oidc.ORIGIN+'/project-desk/',303)
+    return send_file(Path(__file__).parent/'desk.html')
+@app.get('/<any("entry.css","entry.js","desk.js","desk.css","practice.js","cloud.js","flow.js"):name>')
 def static_asset(name):return send_file(Path(__file__).parent/name)
 
 @app.post('/api/setup')
 @app.post('/api/admin/login')
 @app.post('/api/login')
 def login():
+    if app.config.get('TEAM_ACCOUNTS') and request.path!='/api/login':abort(403,'请使用统一登录')
     setup=request.path=='/api/setup'
     name='admin' if setup else field('login',32)
     s=field('code' if setup else 'password')
@@ -124,7 +142,10 @@ def change_password():
 @app.get('/api/accounts')
 def accounts():
     guard('admin')
-    return dict(accounts=rows("select login,level,enabled,hub.is_cloud(login) cloud from desk.account where project_id=%s order by login",(g.p,)),
+    directory=app.config.get('TEAM_ACCOUNTS',False)
+    visible=rows("select login,level,enabled,hub.is_cloud(login) cloud from desk.account where project_id=%s order by login",(g.p,))
+    if directory:visible=[a for a in visible if a['level']!='admin']
+    return dict(directory=directory,members=rows("select login,label,uid is not null managed,pending from hub.roster()") if directory else [],accounts=visible,
         log=rows("select actor,action,target,to_char(at,'YYYY-MM-DD HH24:MI:SS') as time from desk.log where project_id=%s order by id desc limit 100",(g.p,)))
 
 @app.post('/api/accounts')
@@ -133,7 +154,8 @@ def manage():
     name=field('login',32)
     if name in ('admin','system_auto') or name==g.name or not re.fullmatch('[a-z][a-z0-9_]{2,31}',name):abort(400)
     action=field('action')
-    if action in ('role','reset') and one('select hub.is_cloud(%s) as value',(name,))['value']:abort(403,'云盘经办人账号仅可停用或启用')
+    if app.config.get('TEAM_ACCOUNTS') and one('select hub.is_cloud(%s) as value',(name,))['value']:abort(403,'请使用团队管理')
+    if action in ('role','reset') and one('select hub.is_cloud(%s) as value',(name,))['value']:abort(403,'云盘账号仅可停用或启用')
     if action in ('create','role'):
         level=field('level')
         if level not in ('reader','operator','guest','lawyer'):abort(400)
@@ -225,9 +247,29 @@ def supplemental(lines=None):
     if lines is None:lines=rows('select seq,label,amount,principal from zr.line where project_id=%s',(g.p,))
     return live_evidence.project(rows,g.p,lines)
 
+def drive_access():
+    result=dict(cloudBound=False,cloudRoot=None)
+    if (not app.config.get('UNIFIED_LOCAL') or not g.get('cloud')
+        or g.user['level'] not in ('admin','operator','lawyer') or hasattr(g,'shadow')
+        or re.fullmatch('zr_project_[a-f0-9]{12}',g.c.info.dbname)):
+        return result
+    import project_access
+    bound=one('select desk.project_root() id')['id']
+    if bound:
+        result.update(cloudBound=True,cloudRoot=project_access.personal_root(bound))
+    return result
+
 @app.get('/api/home')
-def home(task_items=None):
+def home(task_items=None,*,area=None):
     if g.user['level']=='guest':return dict(user=g.user)
+    # Sample before reading the view. A commit between this response and
+    # the first polling interval must not become an unseen baseline.
+    revision=None
+    if task_items is None and app.config.get('UNIFIED_LOCAL') and (
+            g.user['level'] in ('operator','admin','lawyer') or
+            (g.user['level']=='reader' and g.cloud and app.config.get('TEAM_ACCOUNTS'))):
+        import desk_refresh
+        revision=desk_refresh.tick()['rev']
     actions=list(practice.register(rows).values()) if g.user['level']!='reader' else []
     progress=dict(submitted=sum(x['kind']=='实际递交' and x['state']=='通过' for x in actions),
       pending=sum(x['state']=='待律师复核' for x in actions),stale=sum(x['state']=='需重核' for x in actions))
@@ -239,56 +281,71 @@ def home(task_items=None):
         if not x['due'] or x['kind'] not in ('会议通知','改期通知','补正通知'):continue
         if any((x['id'],k) in closed for k in ('改期通知','会议结果','补件办理','实际递交')):continue
         upcoming.append({k:x[k] for k in ('id','title','kind','owner','due')})
-    tasks=task_items if task_items is not None else rows(queries['tasks'])
+    tasks=task_items if task_items is not None else rows(handler_sql(queries['tasks']))
     additions,_=supplemental()
-    if hasattr(g,'shadow') and privileged:
+    if app.config.get('UNIFIED_LOCAL') and privileged:
         import desk_queue
         tasks=desk_queue.compact(g.c,g.p,tasks,additions,actions)
-    routed={'checks':[],'review':[],'trace':[]}
-    if hasattr(g,'shadow'):
+    if app.config.get('UNIFIED_LOCAL'):
+        routed={'checks':[],'review':[],'trace':[]}
+        if area is not None:
+            if area not in routed:abort(400,'无效的事项范围')
+            if not privileged:abort(403)
         follow=[]
+        by_file={x['file']:x for x in additions}
         for t in tasks:
-            area=None
+            target=None
             if t['step']=='filing-reconcile':
-                area='review' if t['title'].endswith('最终确认') else 'checks'
+                target='review' if t['title'].endswith('最终确认') else 'checks'
             elif t['step']=='intake-review' and not t['due'] and not t['title'].startswith('核实送达'):
-                item=next((x for x in additions if x['file']==t['file']),{})
-                if item.get('kind')=='付款' or '付款' in t['title']:area='trace'
-                elif item.get('kind') not in ('补正','回执','程序'):area='review'
-            if area:routed[area].append(t)
+                item=by_file.get(t['file'],{})
+                if item.get('kind')=='付款' or '付款' in t['title']:target='trace'
+                elif item.get('kind') not in ('补正','回执','程序'):target='review'
+            if target:routed[target].append(t)
             else:follow.append(t)
         tasks=follow
+        # A task's destination cannot change the area requested by a caller.
+        if task_items is not None and area is not None:
+            day=one("select (now() at time zone 'Asia/Shanghai')::date::text today")['today']
+            return dict(items=routed[area],today=day)
     nodes=milestones(actions,privileged,tasks,upcoming)
-    if hasattr(g,'shadow') and privileged:
+    if app.config.get('UNIFIED_LOCAL') and privileged:
         import meeting_flow
         meeting_flow.project(rows,tasks,nodes)
+    elif app.config.get('UNIFIED_LOCAL') and g.user['level']=='reader':
+        import minutes_ai
+        minutes_ai.apply_reader(rows,tasks,nodes)
     for n in nodes:
         n['supplements']=[a for a in additions if a['node']==n['id']]
     events=rows('''select id,title,kind,node,reported::text,day::text,note,
             case when %s then source end as source from event where project_id=%s
             order by reported desc nulls last,id''',(privileged,g.p))
     for event in events:
-        event['tasks']=[{k:t[k] for k in ('id','step','title','status')} for t in tasks if t['event_id']==event['id']]
+        event['tasks']=[{k:t.get(k) for k in ('id','step','title','status','feedbackState')} for t in tasks if t['event_id']==event['id']]
     day=one("select (now() at time zone 'Asia/Shanghai')::date::text today")['today']
-    if task_items is not None and hasattr(g,'shadow') and privileged:
-        area=request.args.get('area')
-        if area in routed:
-            return dict(items=routed[area],today=day)
     if task_items is not None:
         return dict(project=project_progress.current(one),today=day,items=tasks,milestones=nodes,events=events,
             schedule=upcoming,changes=follow_activity.history(rows),
             registrations=rows(project_progress.HISTORY,(g.p,)) if privileged else [])
-    work=sorted((t for t in tasks if t['status'] not in ('已完成','预置待核')),
+    work=sorted((t for t in tasks if t['status']!='已完成'),
                 key=lambda t:(t['due'] or '9999-12-31',t['title']))
+    drafts=one('select count(*) n,sum(principal) principal from desk.origin_claim_draft where project_id=%s',(g.p,)) if app.config.get('UNIFIED_LOCAL') and privileged else None
     mine=[x for x in work if x['assignee']==g.name]
-    return dict(unified=bool(app.config.get('UNIFIED_LOCAL')),user=dict(g.user,cloud=g.cloud,independent=bool(re.fullmatch('zr_project_[a-f0-9]{12}',g.c.info.dbname))),progress=progress,mine=mine[:10],today=day,
+    independent=bool(re.fullmatch('zr_project_[a-f0-9]{12}',g.c.info.dbname))
+    roster={}
+    if app.config.get('TEAM_ACCOUNTS') and not independent:
+        roster={r['login']:r['label'] for r in rows("select login,label from hub.roster()") if r['label']}
+    return dict(unified=bool(app.config.get('UNIFIED_LOCAL')),revision=revision,user=dict(g.user,cloud=g.cloud,contribute=bool(g.get('team_work')),teamWork=bool(g.get('team_work')),teamOwner=bool(g.get('team_owner') and not independent),
+        team=bool(app.config.get('TEAM_ACCOUNTS') and g.cloud and not g.get('shadow') and g.user['level'] in ('reader','lawyer')),
+        roster=roster if app.config.get('TEAM_ACCOUNTS') else None,display=roster.get(g.name) or g.get('cloud_profile',{}).get('displayName') or g.name,
+        independent=independent,**drive_access()),progress=progress,drafts=drafts,mine=mine[:10],today=day,
         schedule=sorted(upcoming,key=lambda x:x['due'])[:8],schedule_count=len(upcoming),
         assigned=len(mine),unassigned=sum(not x['assignee'] or not x['available'] for x in work) if privileged else None,
         overdue=sum(bool(x['due'] and x['due']<day) for x in work) if privileged else None,
         project=project_progress.current(one),milestones=nodes,
         stats=one("""select (select count(*) from document) docs,(select count(*) from exception where status='待核') issues,
         %s::integer pending,
-        (select count(*) from filing) filings,count(*) lines,sum(amount) total,max(header_delta) gap from claim_check""",(len(work),)),
+        (select count(*) from filing) filings,count(*) lines,sum(principal) principal,sum(amount) total,max(header_delta) gap from claim_check""",(len(work),)),
         events=events,
         issues=rows('select id,kind,observed,expected,delta,status from exception order by kind'))
 
@@ -324,8 +381,8 @@ queries={
  left join line l on l.id=p.claim_line where (o.source_key is null or left(o.source_key,7)<>'intake:' or (incoming.id is not null and not exists(select from version n where n.prior=incoming.id))) order by o.created_at desc,t.title"""
 }
 def task_context():
-    if g.user['level'] not in ('admin','operator'):return []
-    return rows("select login from desk.account where enabled and level in ('admin','operator') and project_id=%s order by login",(g.p,))
+    if g.user['level'] not in ('admin','operator') and not g.get('team_work'):return []
+    return rows(handler_sql("select login from desk.account where enabled and level in ('admin','operator') and project_id=%s order by login"),(g.p,))
 
 @app.get('/api/tasks/options')
 def task_options():
@@ -348,7 +405,7 @@ def save_plan(key,rev,previous=None):
     revised_due=bool(previous) and deadline!=(previous.get('due') or '')
     if previous.get('origin'):
         # The original request and its deadline remain on the immutable follow_link.
-        if g.user['level']!='admin':abort(403,'补证任务仅项目管理员可改派')
+        if g.user['level']!='admin' and not g.get('team_work'):abort(403,'补证任务仅项目管理员可改派')
         if revised_due or file or seq:abort(409,'改派补证任务时须保留原期限和原事项')
         if not reassigned:
             if reason!=previous.get('reason'):abort(409,'仅在改派时填写新依据')
@@ -360,8 +417,8 @@ def save_plan(key,rev,previous=None):
         try:
             if date.fromisoformat(deadline).isoformat()!=deadline:raise ValueError
         except ValueError:abort(400,'请核对期限日期')
-    if assignee and not one("""select 1 from desk.account where project_id=%s and enabled
-       and level in ('admin','operator') and login=%s for share""",(g.p,assignee)):abort(403,'请重新选择有效经办人')
+    if assignee and not one(handler_sql("""select 1 from desk.account where project_id=%s and enabled
+       and level in ('admin','operator') and login=%s for share"""),(g.p,assignee)):abort(403,'请重新选择有效经办人')
     line=None
     if seq:
         if not re.fullmatch('[1-9][0-9]{0,5}',seq):abort(400)
@@ -379,7 +436,12 @@ def save_plan(key,rev,previous=None):
     g.c.execute("""insert into desk.task_plan(project_id,task,rev,assignee,deadline,reason,file,claim_line,actor)
         values(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",(g.p,key,rev,*fields,g.name))
 
-from deployment import ROOTS as ARCHIVE_ROOTS, archive_root
+try:
+    from deployment import ROOTS as ARCHIVE_ROOTS, archive_root
+except ModuleNotFoundError as e:
+    if e.name!='deployment':raise
+    from local_roots import ORIGINALS as ARCHIVE_ROOTS
+    def archive_root():return root.parent
 
 def source_folder(space,path):
     # A storage key is not a project directory. Never return the file name.
@@ -392,9 +454,9 @@ def source_folder(space,path):
 @app.get('/api/list/<key>')
 def listing(key):
     if key not in queries:abort(404)
-    result=rows(queries[key])
+    result=rows(handler_sql(queries[key]) if key=='tasks' else queries[key])
     if key=='tasks':
-        return home(result)
+        return home(result,area=request.args.get('area'))
     if key in ('claims','payments','contracts'):
         # Use the same verified set of contracts, payments and positions as the tracing view.
         supported=trace_index(rows)
@@ -409,6 +471,15 @@ def listing(key):
             for field_name in ('claim_id','lot_id','agreement_id','position_id','payment_id'):
                 r.pop(field_name,None)
     if key=='files':
+        if g.user['level']=='reader' and g.cloud and app.config.get('TEAM_ACCOUNTS'):
+            available={r['file'] for r in rows('select hub.reader_files() file')}
+            import meeting_flow
+            follow={r['file'] for r in rows('select desk.reader_follow_files() file')}
+            for r in result:
+                r['canDownload']=r['file'] in available
+                if r['file'] in follow and (decision:=meeting_flow.follow_archive(
+                        dict(title=r['title'],status='done',follow_filing=True))):
+                    r.update(automatic=decision['code'],state='classified')
         for r in result:
             code=r['manual'] or r['automatic']
             r['category']=NAMES.get(code,'待归档')
@@ -428,7 +499,8 @@ def listing(key):
             *folder,title=src['path'].split('/')
             sources.setdefault(src['file'],[]).append(dict(folder=folder or ['上传资料'],title=title,sync=src['state'],source=src['path']))
         for x in rows("""select m.file,m.path,d.path archive from desk.member m join desk.delivery d on d.file=m.parent
-             join zr.version v on v.id=m.parent where m.project_id=%s and not exists
+             join zr.version v on v.id=m.parent where m.project_id=%s
+             and not exists(select from zr.version n where n.prior=m.parent) and not exists
              (select from desk.removal b where b.project_id=d.project_id and b.path=d.path and b.desired<>'恢复')""",(g.p,)):
             *folder,title=(x['archive']+'（包内）/'+x['path']).split('/')
             sources.setdefault(x['file'],[]).append(dict(folder=folder,title=title,sync='包内原件'))
@@ -460,7 +532,25 @@ def listing(key):
                 codes=scan['hint'].get('candidates',[])
                 r['ocr']=str(scan['pages'])+' 页'+(' · '+NAMES.get(codes[0],'') if codes else '')
     if key=='files':
-        return dict(items=result,groups=[dict(name=g['name'],children=[c['name'] for c in g['children']]) for g in TAXONOMY['groups']])
+        if app.config.get('UNIFIED_LOCAL') and g.user['level'] in ('admin','operator','lawyer'):
+            import meeting_flow
+            meeting_flow.annotate(rows,result)
+            import origin_register
+            origin_register.annotate(rows,g.p,result)
+            for item in result:
+                if item.get('followCategory'):
+                    code=item['automatic']
+                    item.update(category=NAMES[code],archiveParent=ARCHIVE_PARENTS[code])
+                    if item.get('ledgerStatus') in (None,'未提取建档要素'):
+                        item['ledgerStatus']='项目跟进资料'
+                if item.get('packet'):
+                    item['ledgerStatus']='按包内文件分别建档' if (item.get('processing') or '').startswith('已展开') else '解包完成后按文件建档'
+                elif not item.get('ledgerStatus'):
+                    if item.get('large') and not (item['title'] or '').lower().endswith(('.pdf','.txt','.htm','.html')):
+                        item['ledgerStatus']='仅存储，超过解析上限，请拆分或转为 PDF'
+                    else:
+                        item['ledgerStatus']='解析需处理，请核对格式或清晰度' if item.get('processing')=='需处理' else '尚未完成建档'
+        return dict(items=result,drive=drive_access(),groups=[dict(name=g['name'],children=[c['name'] for c in g['children']]) for g in TAXONOMY['groups']])
     if key=='claims':
         supplements,linked=supplemental(result)
         for r in result:r['supplements']=linked.get(r['seq'],[])
@@ -480,7 +570,7 @@ def task():
         abort(400,'请选择有效的里程碑')
     # Upload and archive.link take the project lock before any task row lock.
     # Read a possibly superseded version only after a concurrent upload commits.
-    if g.body.get('file') or 'id' in g.body:
+    if g.body.get('file') or 'id' in g.body or 'step' in g.body:
         one("select pg_advisory_xact_lock(hashtextextended(%s,0))",('claims'+str(g.p),))
     if 'id' not in g.body:
         title=field('title',180).strip()
@@ -490,8 +580,14 @@ def task():
             # A second window may still show the Add button for this step.
             one('select pg_advisory_xact_lock(hashtextextended(%s,0))',
                 ('milestone:'+str(g.p)+':'+g.body['step'],))
-            if one("select id from task where project_id=%s and step=%s and status<>'已完成' limit 1",
-                   (g.p,g.body['step'])):
+            if app.config.get('UNIFIED_LOCAL'):
+                import meeting_flow
+                exists=any(t['step']==g.body['step'] and t['status']!='已完成'
+                           for t in meeting_flow.current_tasks(rows,handler_sql(queries['tasks'])))
+            else:
+                exists=one("select id from task where project_id=%s and step=%s and status<>'已完成' limit 1",
+                           (g.p,g.body['step']))
+            if exists:
                 abort(409,'此步骤已有待核或未结任务，请刷新后查看')
         k=uuid.uuid4()
         g.c.execute("insert into object(id,project_id,kind) values(%s,%s,'task')",(k,g.p))
@@ -512,9 +608,17 @@ def task():
         obj=one("select rev from object where id=%s and project_id=%s and kind='task' for update",(k,g.p))
         if not obj:abort(404)
         if obj['rev']!=rev:abort(409)
-        prev=one("select * from ("+queries['tasks']+") current_task where id=%s",(k,))
+        prev=one("select * from ("+handler_sql(queries['tasks'])+") current_task where id=%s",(k,))
         if not prev:abort(404)
-        if prev['assignee'] and g.name!=prev['assignee'] and g.user['level']!='admin':abort(403)
+        if app.config.get('UNIFIED_LOCAL') and (prev['template'] or 'feedbackRevision' in g.body
+                                              or prev['step']=='手工登记'):
+            import meeting_flow
+            projected=meeting_flow.check_current(meeting_flow.current_tasks(rows,handler_sql(queries['tasks'])),k)
+            if projected['assignee'] and not prev['assignee']:
+                if not field('assignee',32,True).strip():abort(400,'请确认该事项的经办人')
+                if projected['assignee']!=g.body['assignee'] and not field('reason',500,True).strip():
+                    abort(400,'改派时请填写本次依据')
+        if prev['assignee'] and g.name!=prev['assignee'] and g.user['level']!='admin' and not g.get('team_work'):abort(403)
         spec=MILESTONE_STEPS.get(prev['step'])
         if spec and (spec['trigger'] or spec['requiresEvidence'] and status=='已完成'):
             evidence=field('file',36,True).strip() if 'file' in g.body else prev['file']
@@ -578,6 +682,10 @@ def note(k):
         for source in rows("select id,locator from ("+SOURCES+") s where file=%s and not newer",(g.p,g.p,k)):
             page=re.fullmatch(r'(?:PDF\s*([1-9]\d{0,4})|第\s*([1-9]\d{0,4})\s*页)',source['locator'] or '',re.I)
             if page:scope[page[1] or page[2]]=str(source['id'])
+        from trace_scope import scope_products
+        for item in scope_products(rows,content,g.p,only=k):
+            clause=item.get('clause')
+            if clause and clause['file']==str(k):scope[str(clause['page'])]=item['key']
     return dict(notes=notes,pages=pages,scope=scope,**v)
 
 @app.get('/api/files/<uuid:k>/related')
@@ -585,7 +693,7 @@ def file_related(k):
     guard('operator','admin','lawyer')
     if not one('select id from zr.version where id=%s and project_id=%s',(k,g.p)):abort(404)
     # Match only the latest task plan and the actual source version. Never infer by title.
-    tasks=rows("""select id,title,status from ("""+queries['tasks']+""") t where file=%s""",(k,))
+    tasks=rows("""select id,title,status from ("""+handler_sql(queries['tasks'])+""") t where file=%s""",(k,))
     by=practice.register(rows)
     actions=[{key:a[key] for key in ('id','title','kind','state','locator')}
              for a in by.values() if a['file']==k]
@@ -608,7 +716,21 @@ def file_related(k):
     linked={s['task'] for s in task_sources(k)}-{t['id'] for t in tasks}
     if linked:
         tasks+=rows("select id,title,status,true as cited from zr.task where project_id=%s and id=any(%s)",(g.p,list(linked)))
-    return dict(tasks=tasks,actions=actions,materials=materials,progress=progress)
+    analysis=None
+    if app.config.get('UNIFIED_LOCAL'):
+        import meeting_flow
+        analysis=meeting_flow.analysis_detail(rows,k)
+    if analysis:
+        # Use the very same active-version, task and milestone projection as
+        # the follow-up view. Never link a similarly named file by text.
+        h=home(rows(handler_sql(queries['tasks'])))
+        tasks=meeting_flow.related_tasks(h['items'],k,tasks)
+        for n in h['milestones']:
+            for e in n['updates']:
+                if e.get('actor')=='system_auto' and any(f['file']==k for f in e['files']):
+                    progress.append({key:e[key] for key in ('id','title','kind','day')})
+        progress.sort(key=lambda e:e['day'],reverse=True)
+    return dict(tasks=tasks,actions=actions,materials=materials,progress=progress,analysis=analysis)
 
 def verified_file(row):
     path=Path(row['path'])
@@ -638,7 +760,10 @@ def verified_file(row):
 
 @app.get('/api/files/<uuid:k>')
 def download(k):
-    guard('operator','admin','lawyer')
+    if g.cloud and g.user['level']=='reader' and app.config.get('TEAM_ACCOUNTS'):
+        if not one('select hub.reader_file(%s) ok',(k,))['ok']:
+            abort(403,'原件尚未通过云盘同步和权限核验，请稍后刷新，如仍不可用请联系经办人')
+    else:guard('operator','admin','lawyer')
     row,f=content(k)
     audit('下载原件',str(k))
     response=send_file(f,as_attachment=True,mimetype='application/octet-stream',download_name=row['filename'],conditional=False)
@@ -646,7 +771,11 @@ def download(k):
     return response
 
 from archive_api import install,NAMES
-from support.archive_classification import TAXONOMY
+try:
+    from support.archive_classification import TAXONOMY
+except ModuleNotFoundError as e:
+    if e.name!='support':raise
+    from archive_classification import TAXONOMY
 ARCHIVE_PARENTS={c['code']:g['name'] for g in TAXONOMY['groups'] for c in g['children']}
 content=install(app,one,rows,guard,field,audit,verified_file,queries)
 from claims import install_claims
@@ -664,7 +793,7 @@ def cloud_status():
     guard('admin','operator','lawyer')
     scans=rows("select to_char(at,'YYYY-MM-DD HH24:MI:SS') as time,outcome,stats,at>now()-interval '150 seconds' recent from hub.scan order by id desc limit 12")
     catalog=rows("select * from hub.catalog() order by path")
-    return dict(scans=scans,items=catalog,input=cloud_api.progress(rows))
+    return dict(scans=scans,items=catalog,input=cloud_api.progress(rows),drive=drive_access())
 
 from center_api import install_center
 install_center(app,one,rows,guard,field,audit,content)
@@ -681,6 +810,8 @@ for module in (page_locator,practice):
 if __name__=='__main__':
     if os.environ.get('PGDATABASE')=='zr_workbench' and os.environ.get('PGHOST')==str(Path.home()/'Library/Application Support/ZRLocalPG/socket'):
         import unified
+        import team_accounts
+        team_accounts.install(app,one,field,audit)
         unified.install(app,field)
     serve(app,host='127.0.0.1',port=19312,threads=5,max_request_body_size=54*1024**2,channel_timeout=30)
 

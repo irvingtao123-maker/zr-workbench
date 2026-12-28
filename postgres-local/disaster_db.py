@@ -14,6 +14,7 @@ from psycopg import sql
 BIN = Path('/opt/homebrew/opt/postgresql@16/bin')
 USER = pwd.getpwuid(os.getuid()).pw_name
 DB = 'zr_workbench'
+PROJECT = re.compile(r'zr_project_[a-f0-9]{12}')
 PORT = 55439
 ROLES = ('zr_reader', 'zr_operator', 'zr_owner', 'zr_web', 'zr_extract', 'zr_sync')
 
@@ -49,6 +50,14 @@ def connection(home, name=DB):
         yield db
 
 
+def project_names(home):
+    with connection(home, 'postgres') as db, db.transaction():
+        db.execute('set transaction isolation level repeatable read read only')
+        return tuple(row[0] for row in db.execute(
+            "select datname from pg_database where datname ~ %s order by datname",
+            ('^' + PROJECT.pattern + '$',)) if PROJECT.fullmatch(row[0]))
+
+
 def permissions(db):
     roles = db.execute("""
       select rolname,rolcanlogin,has_database_privilege(rolname,current_database(),'connect'),
@@ -68,13 +77,30 @@ def permissions(db):
              privilege_type,is_grantable
         from pg_database, lateral aclexplode(coalesce(datacl,acldefault('d',datdba)))
         where datname=current_database() and grantee<>datdba order by 1,2""").fetchall()
-    require(all(role in ROLES and privilege == 'CONNECT' and not opt for role,privilege,opt in grants),
-            'review_database_grants')
-    return dict(roles=[[role,login,connect] for role,login,connect,_ in roles],
-                members=[[g,m] for g,m,_ in members], connect=[r[0] for r in grants])
+    # local_project.create revokes PUBLIC CONNECT only. Never relax the primary's ACL.
+    child = PROJECT.fullmatch(db.info.dbname)
+    temporary = ('PUBLIC', 'TEMPORARY', False)
+    require(all((role in ROLES and privilege == 'CONNECT' and not opt)
+                or (child and (role, privilege, opt) == temporary)
+                for role, privilege, opt in grants), 'review_database_grants')
+    result = dict(roles=[[role,login,connect] for role,login,connect,_ in roles],
+                  members=[[g,m] for g,m,_ in members],
+                  connect=[r[0] for r in grants if r[1] == 'CONNECT'])
+    if child:
+        result['public_temp'] = temporary in grants
+    return result
 
 
-def fingerprint(db, version=3):
+def binding_policy(row):
+    """Canonicalize only pg_dump's associative AND flattening of this row predicate."""
+    if row[:3] != ('desk','asset_binding','binding_add') or not row[-1]:
+        return row
+    match='(a.project_id = asset_binding.project_id) AND (a.id = asset_binding.subject)'
+    next_term=" AND (a.kind = '调查记录'::text)"
+    return (*row[:-1],row[-1].replace(match+next_term,'('+match+')'+next_term))
+
+
+def fingerprint(db, version=3, *, prior_controls=None):
     db.execute("set local timezone = 'UTC'")
     db.execute("set local search_path = pg_catalog")
     db.execute("set local row_security = off")
@@ -126,6 +152,10 @@ def fingerprint(db, version=3):
             flat=plain[1:-1]+' AND (v.legacy_id IS NULL)'
             records=[(*row[:-1],row[-1].replace(flat,plain+' AND (v.legacy_id IS NULL)'))
                      if row[:3]==('desk','auto_filing','intake') and row[-1] else row for row in records]
+            # A pre-fix snapshot may already contain the flattened spelling.
+            # Retain that exact digest if it matches. Never ignore a difference.
+            if not prior_controls or hashlib.sha256(json.dumps(records).encode()).hexdigest()!=prior_controls[0]:
+                records=[binding_policy(row) for row in records]
         controls.append(hashlib.sha256(json.dumps(records).encode()).hexdigest())
     if version>=3:
         procedures=db.execute("""select n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),
@@ -140,6 +170,8 @@ def fingerprint(db, version=3):
 
 
 def evidence(db):
+    name = db.info.dbname
+    require(name == DB or PROJECT.fullmatch(name), 'unexpected_project')
     versions = db.execute("""
       select v.id::text,v.sha256,v.size_bytes,l.space,l.path,
              case when c.file is null then null else
@@ -152,7 +184,7 @@ def evidence(db):
         require(bool(re.fullmatch('[a-f0-9]{64}', digest)) and size >= 0 and path, 'version_invalid')
         if space == '原件库':
             require(path==digest and body_ok is None,'blob_invalid')
-            originals.append(dict(id=key,path='case-files/zr_workbench/'+digest,sha=digest,size=size))
+            originals.append(dict(id=key,path=f'case-files/{name}/{digest}',sha=digest,size=size))
         elif space == '上传库':
             require(body_ok, 'upload_mismatch')
             uploads += 1
@@ -164,13 +196,43 @@ def evidence(db):
     return dict(originals=originals, uploads=uploads, cloud_unlinked=unlinked)
 
 
-def snapshot(home, dump):
+def authorization(db):
+    """Account changes, revocations and re-grants all invalidate a backup.
+
+    Bindings heartbeat continuously. Include their permission payload, not the
+    heartbeat timestamp. Project grants are append-only and include history.
+    """
+    h = hashlib.sha256()
+    for table in ('desk.account', 'desk.project_reviewer', 'hub.binding', 'hub.principal', 'hub.signin', 'hub.team', 'hub.protected'):
+        if not db.execute('select to_regclass(%s) is not null', (table,)).fetchone()[0]:
+            continue
+        h.update(table.encode())
+        payload = sql.SQL("to_jsonb(t) - 'checked'") if table == 'hub.binding' else sql.SQL("to_jsonb(t)")
+        query = sql.SQL("select sha256(convert_to(({})::text,'UTF8')) as d from {} t order by d").format(
+            payload, sql.Identifier(*table.split('.')))
+        for digest, in db.execute(query):
+            h.update(digest)
+    return h.hexdigest()
+
+
+def authorization_version(home):
     with connection(home) as db, db.transaction():
+        db.execute('set transaction isolation level repeatable read read only')
+        db.execute("set local timezone='UTC'")
+        return authorization(db)
+
+
+def snapshot(home, dump, name=DB):
+    require(name == DB or PROJECT.fullmatch(name), 'unexpected_project')
+    with connection(home, name) as db, db.transaction():
         db.execute('set transaction isolation level repeatable read read only')
         snapshot_id, size = db.execute("select pg_export_snapshot(),pg_database_size(current_database())").fetchone()
         data = dict(**fingerprint(db), **evidence(db), db_size=size)
+        if name == DB:
+            db.execute("set local timezone='UTC'")
+            data['auth_version'] = authorization(db)
         pg(home, 'pg_dump', '-w', '-Fc', '--snapshot', snapshot_id,
-           '--exclude-table-data=desk.session', '-d', DB, output=dump)
+           '--exclude-table-data=desk.session', '-d', name, output=dump)
         return data
 
 
@@ -199,7 +261,10 @@ def isolated(home):
             pg(home, 'pg_ctl', '-D', data, '-m', 'fast', '-w', 'stop')
 
 
-def restore(home, data, dump):
+def restore(home, data, dump, projects=None):
+    projects = projects or {}
+    require(set(projects) == set(data.get('projects', {}))
+            and all(PROJECT.fullmatch(name) for name in projects), 'unexpected_project')
     with isolated(home):
         perms = data['permissions']
         with connection(home) as db:
@@ -208,11 +273,28 @@ def restore(home, data, dump):
                 db.execute(sql.SQL('create role {} ' + ('login' if login else 'nologin')).format(sql.Identifier(role)))
             for group, member in perms['members']:
                 db.execute(sql.SQL('grant {} to {}').format(sql.Identifier(group), sql.Identifier(member)))
-            for role in perms['connect']:
-                db.execute(sql.SQL('grant connect on database zr_workbench to {}').format(sql.Identifier(role)))
-        pg(home, 'pg_restore', '-w', '--exit-on-error', '--single-transaction', '-d', DB, dump)
-        with connection(home) as db, db.transaction():
-            db.execute("set transaction isolation level repeatable read read only")
-            require(db.execute("select count(*) from desk.session").fetchone()[0] == 0, 'active_session')
-            for key, value in {**fingerprint(db,data['format']), **evidence(db)}.items():
-                require(value == data[key], 'restore_mismatch_' + key)
+            for name, part in [(DB, data), *data.get('projects', {}).items()]:
+                database = sql.Identifier(name)
+                if name != DB:
+                    db.execute(sql.SQL('create database {} template template0').format(database))
+                    db.execute(sql.SQL('revoke all on database {} from public').format(database))
+                    if part['permissions']['public_temp']:
+                        db.execute(sql.SQL('grant temporary on database {} to public').format(database))
+                for role in part['permissions']['connect']:
+                    require(role in ROLES, 'unexpected_role')
+                    db.execute(sql.SQL('grant connect on database {} to {}').format(database, sql.Identifier(role)))
+        for name, path in [(DB, dump), *projects.items()]:
+            part = data if name == DB else data['projects'][name]
+            pg(home, 'pg_restore', '-w', '--exit-on-error', '--single-transaction', '-d', name, path)
+            with connection(home, name) as db, db.transaction():
+                db.execute("set transaction isolation level repeatable read read only")
+                require(db.execute("select count(*) from desk.session").fetchone()[0] == 0, 'active_session')
+                for key, value in {**fingerprint(db, data['format'], prior_controls=part.get('controls')), **evidence(db)}.items():
+                    require(value == part[key], 'restore_mismatch_' + key)
+
+                if name==DB and data.get('platform'):
+                    require(authorization(db)==data['auth_version'],'restored_authorization_mismatch')
+                    require(not db.execute("select has_table_privilege('zr_web','hub.team','select')").fetchone()[0],
+                            'team_hashes_exposed')
+                    require(db.execute('select count(*) from hub.team').fetchone()[0]==data['tables']['hub.team'][0],
+                            'team_members_missing')

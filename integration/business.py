@@ -17,14 +17,14 @@ class BusinessError(Exception):
         self.status = status
 
 
-ROLES = {"admin", "manager", "lawyer", "client"}
+ROLES = {"case_reader", "admin", "manager", "lawyer", "client"}
 STATES = {"pending", "active", "disabled"}
 TYPES = {"asset", "valuation", "flow", "action", "event", "claim", "opinion", "review", "followup"}
 MANAGEMENT = {"asset", "valuation", "flow", "action", "event", "followup"}
 LEGAL = {"claim", "opinion", "review", "action", "followup"}
 CLIENT_TYPES = {"asset", "valuation", "flow", "event", "followup", "claim"}
-READ_TYPES = {"admin": TYPES, "manager": MANAGEMENT | {"claim"}, "lawyer": TYPES, "client": CLIENT_TYPES}
-WRITE_TYPES = {"admin": TYPES, "manager": MANAGEMENT, "lawyer": LEGAL, "client": set()}
+READ_TYPES = {"case_reader": TYPES, "admin": TYPES, "manager": MANAGEMENT | {"claim"}, "lawyer": TYPES, "client": CLIENT_TYPES}
+WRITE_TYPES = {"case_reader": set(), "admin": TYPES, "manager": MANAGEMENT, "lawyer": LEGAL, "client": set()}
 FIELDS = {"type", "title", "source", "date", "dueDate", "amount", "auctionAmount", "assignee", "status", "notes", "fromParty", "toParty", "clientVisible", "transferRef", "cashDirection", "outstandingAmount"}
 FIELD_NAMES = {"type": "类型", "title": "标题", "source": "来源", "date": "日期", "dueDate": "期限",
                "amount": "金额", "auctionAmount": "本次起拍价", "assignee": "经办人", "status": "状态", "notes": "备注",
@@ -210,6 +210,8 @@ def _projects(db, user, project_id=None):
     for row in rows:
         project = dict(row)
         project["archived"] = bool(project["archived"])
+        if user["role"] == "case_reader" and project["access"] != "viewer":
+            continue
         if user["role"] == "admin":
             project["access"] = "manager"
         elif user["role"] == "client" or project["access"] == "submitter":
@@ -268,6 +270,9 @@ def _users(db, actor, method, data):
     _check_version(data, target["version"])
     role = _choice(data.get("role", target["role"]), ROLES, "账号角色")
     status = _choice(data.get("status", target["status"]), STATES, "账号状态")
+    if role != target["role"] and "case_reader" in (role,target["role"]) and db.execute(
+            "SELECT 1 FROM biz_members WHERE userId=? AND access!='remove'",(target["id"],)).fetchone():
+        raise BusinessError(409, "请先撤销原项目权限，再调整全卷只读身份")
     if (role, status) == (target["role"], target["status"]):
         return {"user": target}
     if target["role"] == "admin" and target["status"] == "active":
@@ -349,6 +354,8 @@ def _members(db, actor, method, data):
             raise BusinessError(400, "请选择已启用的成员")
         if current and current["access"] == "manager":
             raise BusinessError(409, "项目负责人不可移除或更改")
+        if target["role"]=="case_reader" and access not in ("viewer","remove"):
+            raise BusinessError(403,"全卷只读成员不能上传或编辑")
         if access == "editor" and target["role"] == "client":
             raise BusinessError(400, "客户不能编辑业务台账")
         existing = current and current["access"] != "remove"

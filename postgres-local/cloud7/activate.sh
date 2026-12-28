@@ -1,5 +1,7 @@
 source ops.sh
 [[ $db == zr_workbench ]]
+pause_builder
+run runner.py once
 run cloud_smoke.py
 docker exec zr-phase6-workbench python -B -c 'from release_manifest import ensure_release;ensure_release()'
 app=$live/linux-runtime/postgres-local

@@ -60,8 +60,11 @@ def release_approved():
 
 
 def database_start():
-    from deployment import ready
-    ready()
+    if Path(__file__).with_name('deployment.py').is_file():
+        from deployment import ready
+        ready()
+    elif not (ROOT/'local_roots.py').is_file():
+        raise RuntimeError('missing local configuration')
     # Do not call ./db start, which also bootstraps an empty database on a new host.
     data = BASE / 'data'
     if not private(data) or not private(BASE / 'socket') or (data / 'PG_VERSION').read_text().strip() != '16':
@@ -153,7 +156,7 @@ def web_check():
 def recent_backup():
     try:
         from disaster import status
-        return status(26)
+        return status(14)
     except Exception:
         return {'state':'invalid'}
 
@@ -249,7 +252,7 @@ class Supervisor:
         if ready and not self.stopped() and now >= self.backup_due:
             self.backup_started = now
             try:
-                self.backup = subprocess.Popen([sys.executable, '-B', 'disaster.py', 'backup', '--if-older', '24'],
+                self.backup = subprocess.Popen([sys.executable, '-B', 'disaster.py', 'backup', '--if-older', '12'],
                                                cwd=self.root, **QUIET)
             except OSError:
                 self.backup_due = now + 3600
@@ -267,6 +270,8 @@ class Supervisor:
             self.snapshot_alerts = []
             if info.get('state') != 'ok':
                 self.snapshot_alerts.append('backup_unverified')
+            if info.get('joint_age_days',0)>=7 or info.get('joint_members_current') is False:
+                self.snapshot_alerts.append('joint_backup_due')
             if info.get('snapshots', 0) >= 27:
                 self.snapshot_alerts.append('backup_capacity')
             self.inspect_due = now + 300
@@ -306,7 +311,7 @@ class Supervisor:
             if self.failures >= 3:
                 stop_child(self.jobs['desk'][0])
                 self.failures = 0
-        backup = self.backups((self.base / 'ops.backups').exists(), db == 'ok')
+        backup = self.backups((self.base / 'ops.backups').exists(), db == 'ok' and workers['desk']=='running')
         alerts.extend(self.check_snapshots(backup))
         if backup in ('failed', 'slow'):
             alerts.append('backup_' + backup)

@@ -22,4 +22,8 @@ q='提议对现有资产开展专项调查'
 assert not m.validate({'events':[event(q)]},q)
 q='尚未确定是否已收到反馈'
 assert m.validate({'events':[event(q,'办结')]},q)[0]['state']!='办结'
+q='经办律师已取得该信托计划的正式申报回执。'
+assert m.validate({'events':[event(q,'办结')]},q)[0]['state']=='办结'
+q='管理人要求债权人应当在周五前提交银行流水。'
+assert m.validate({'events':[event(q,'行动')]},q)[0]['state']=='行动'
 print('follow PASS')

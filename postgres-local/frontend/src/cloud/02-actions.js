@@ -63,7 +63,7 @@ async function cloudAction(a,id,b){
    const data=await api(path+'?offset='+idx);
    if(!point?.isConnected||version!==generation||!dialog.open)return;
    if(!data.editable)return say('当前云盘权限只允许查看。');
-   const item=data.items[0], last=item?.reviews[0], lawyer=user.level==='lawyer';
+   const item=data.items[0], last=item?.reviews[0], lawyer=cloudReviewMode(last);
    if(!item||item.idx!==idx||!cloudMayAct(last))return say('处理意见或权限已变化，请刷新结果后核对。');
    const waiting=last?.decision==='待补证';
    const options=lawyer?(waiting?['复核退回']:['复核通过','复核退回']):['建议关联','待补证','建议排除'];
@@ -165,7 +165,7 @@ function archiveList(query){
  const action=r=>{
    const seq=archiveClaimSeq(r.target);
    return (seq?button('核对 #'+seq,'openClaim','link',seq):r.subject==='task'&&r.target_id&&read?button('查看任务','bizTask','link',r.target_id):'')+
-     button('版本与归档','history','link',r.file)+(read?button('原件','download','link',r.file):'');
+     button('版本与归档','history','link',r.file)+(r.canDownload===false?'<small>原件待核验</small>':canDownloadOriginal()?button('原件','download','link',r.file):'');
  };
  const pages=Math.max(1,Math.ceil(rows.length/40));
  $('#results').innerHTML=(rows.length?table(spec,rows.slice(page*40,(page+1)*40),action):
@@ -204,7 +204,7 @@ function setCabinet(path,original=filters.get('files')?.original||false){
  const up=path.slice(0,-1), paths=[];
  const folder=(p,name,count,cls='')=>{
    paths.push(p);
-   return '<button type="button" data-folder="'+esc(name)+'" data-at="'+(paths.length-1)+'" class="'+cls+'">'+
+   return '<button type="button" data-folder="'+esc(name)+'" data-at="'+(paths.length-1)+'" class="'+cls+'"'+(p.length>1?' data-sub':'')+'>'+
     (p.length?'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h7l2 2h9v12H3zM3 10h18"/></svg>':'')+
     '<span>'+esc(name||'全部文件')+'</span><b>'+count+'</b></button>';
  };
@@ -234,7 +234,13 @@ function setCabinet(path,original=filters.get('files')?.original||false){
  const area=$('#folderTree');
  area.innerHTML=html;
  if(!area.querySelector('.chosen'))return setCabinet([],original);
- area.querySelector('.chosen').setAttribute('aria-current','true');
+ const chosen=area.querySelector('.chosen');
+ chosen.setAttribute('aria-current','true');
+ const bounds=area.getBoundingClientRect(),item=chosen.getBoundingClientRect();
+ if(item.left<bounds.left)area.scrollLeft+=item.left-bounds.left;
+ if(item.right>bounds.right)area.scrollLeft+=item.right-bounds.right;
+ if(item.top<bounds.top)area.scrollTop+=item.top-bounds.top;
+ if(item.bottom>bounds.bottom)area.scrollTop+=item.bottom-bounds.bottom;
  area.onclick=e=>{
    const b=e.target.closest('button[data-at]');if(!b)return;
    setCabinet(paths[+b.dataset.at],original);page=0;list();
@@ -251,24 +257,31 @@ let archiveGroups=[];
 function renderFiles(groups){
  archiveGroups=groups||[];
  const read=canReadFile(),last=filters.get('files')||{};
- const more='<details class="fileExtra"><summary id="fileMore">更多 <span aria-hidden="true">⌄</span></summary><div class="filePop">'+
+ const more='<details class="fileExtra"><summary id="fileMore">更多'+uiIcon('chevron-down',14)+'</summary><div class="filePop">'+
     sections.files.slice(1).filter(([id])=>canVisit(id)).map(([id,name])=>button(name,'nav','link',id)).join('')+
     (canEdit()?cabButton('批量移除','batch')+cabButton('回收站','trash'):'')+
     (read?button('搜索原文','bizFind','link')+button('新增处理进度','bizIntake','link'):'')+
     '<button type="button" class="link" id="fileReload">刷新目录</button></div></details>';
- const actions=(canEdit()?button('上传案卷','upload','primary'):'')+more;
+ const actions=(canSubmitCase()?iconButton('upload','上传案卷','upload','primary deskAction'):'')+more;
  const options=['自动分类','候选待核','未分类','人工确认'].map(s=>'<option>'+s+'</option>').join('');
  $('main').innerHTML=pageHead('files',actions)+
   '<div class="cabinet"><div class="cabinetSide"><div class="cabinetMode" role="group" aria-label="目录视图">'+
   '<button id="folderArchive" type="button">归档目录</button>'+(read?'<button id="folderOriginal" type="button">原始目录</button>':'')+
   '</div><nav id="folderTree" aria-label="案卷目录"></nav>'+
-  (user.cloud?'<a class="diskLink" target="_blank" rel="noopener noreferrer" href="'+projectLink()+'">打开项目云盘 ↗</a>':'')+'</div>'+
-  '<section class="cabinetBody"><div class="fileBar"><input id="search" type="search" placeholder="'+(read?'搜索文件名、目录或标签':'搜索文件名或目录')+'" aria-label="'+(read?'搜索文件名、目录或标签':'搜索文件名或目录')+'">'+
-  '<details class="fileExtra"><summary id="fileFilters">筛选</summary><div id="filterBody" class="filePop">'+
+  (projectLink()?'<a class="diskLink" target="_blank" rel="noopener noreferrer" href="'+projectLink()+'">打开项目云盘 ↗</a>':
+    projectBound()?'<small class="diskManaged">项目云盘已绑定，当前请在工作台查阅案卷。</small>':'')+'</div>'+
+  '<section class="cabinetBody"><div class="fileBar"><div class="cabinetSearch">'+uiIcon('search',16)+'<input id="search" type="search" placeholder="'+(read?'搜索文件名、目录或标签':'搜索文件名或目录')+'" aria-label="'+(read?'搜索文件名、目录或标签':'搜索文件名或目录')+'"></div>'+
+  '<details class="fileExtra"><summary id="fileFilters">'+uiIcon('filter',15)+'<span>筛选</span></summary><div id="filterBody" class="filePop">'+
   '<select id="filter" aria-label="归档状态"><option value="">所有归档状态</option>'+options+'</select></div></details>'+
   '<button type="button" class="link" id="archiveReset" hidden>清除筛选</button></div>'+
   '<div class="fileStatus"><div id="cabinetPath"></div><span id="fileCount" aria-live="polite"></span></div><div id="results"></div></section></div>';
  archiveTools('files');
+ $('#results').addEventListener('toggle',event=>{
+   const menu=event.target;
+   if(!menu.open||!menu.matches('.fileRowMenu'))return;
+   const rect=menu.getBoundingClientRect(),below=innerHeight-rect.bottom;
+   menu.classList.toggle('openAbove',below<menu.querySelector('.filePop').offsetHeight+10&&rect.top>below);
+ },true);
  $('#fileReload').onclick=()=>nav('files').catch(e=>say(e.message));
  $('#search').value=last.q||'';$('#filter').value=last.state||'';
  $('#search').oninput=$('#filter').onchange=()=>{page=0;list()};
@@ -300,7 +313,9 @@ function fileList(query,state){
  page=Math.max(0,Math.min(page,pages-1));
  filters.set('files',{path,original,q:$('#search').value,page,state,archiveGroup:group,archiveUse:use});
  $('#archiveReset').hidden=!(query||state||group||use||path.length);
- $('#fileFilters').textContent=[state,group,use].some(Boolean)?'筛选 · '+[state,group,use].filter(Boolean).length:'筛选';
+ const filterCount=[state,group,use].filter(Boolean).length;
+ $('#fileFilters span').textContent=filterCount?'筛选 · '+filterCount:'筛选';
+ $('#fileFilters').classList.toggle('filtered',!!filterCount);
  cabinetSelection=rows;
  $('#fileCount').textContent=rows.length+' 份';
  const line=r=>{
@@ -311,21 +326,24 @@ function fileList(query,state){
    const folder=r.archiveParent?r.category:r.state==='候选待核'?(r.category==='待归档'?'分类待核':'待核 · '+r.category):'待归档';
    if(original&&pathHint)meta.unshift(pathHint);
    if(!original&&r.sources?.length>1)meta.push(r.sources.length+' 个来源');
-   if(r.sync)meta.push(r.sync==='包内原件'?r.sync:'云盘'+r.sync);
+   if(r.sync)meta.push(deliveryLabel(r.sync));
    if(r.processing)meta.push(r.processing);
+   if(read&&r.ledgerStatus)meta.push(r.ledgerStatus);
+   if(read&&r.followStatus)meta.push(r.followStatus);
    if(read&&r.tags?.length)meta.push(r.tags.slice(0,3).map(t=>'#'+t).join(' ') + (r.tags.length>3?' …':''));
    return '<tr><td><div class="fileNameBox"><span class="fileIcon '+type+'">'+esc(ext)+'</span><div>'+
-     button(r.title,'history','link filename',r.file)+(meta.length?'<small>'+esc(meta.join('　'))+'</small>':'')+
-     '</div></div></td><td class="filePlace">'+esc(r.packet?'压缩包 · 按内件归档':folder)+'</td><td><div class="fileOps">'+
-     (canEdit()&&['同名冲突','需处理','重试中'].includes(r.sync)?button('重试同步','retrySync','link',r.file):'')+
-     (read?button('原件','download','link',r.file):'')+
+     button(r.title,'history','link filename',r.file)+(meta.length?'<small>'+meta.map(t=>'<span>'+esc(t)+'</span>').join(' ')+'</small>':'')+
+     '</div></div></td><td class="filePlace'+(!r.packet&&!r.archiveParent?' awaiting':'')+'">'+esc(r.packet?'压缩包 · 按内件归档':folder)+'</td><td><div class="fileOps">'+
+     (canEdit()&&r.followRetry?button('重试分析','retryMinutes','link',r.file):'')+
+     (retryableDelivery(r)?button('重试同步','retrySync','link',r.file):'')+
+     (r.canDownload===false?'<small>原件待核验</small>':canDownloadOriginal()?button('原件','download','link',r.file):'')+
      (r.expand&&canEdit()?cabButton('解析压缩包','expand',r.file):'')+
      (!r.packet&&!r.archiveParent&&canEdit()?button('确认目录','category','link',r.file):'')+
-     '<details class="fileExtra fileRowMenu"><summary aria-label="文件操作">•••</summary><div class="filePop">'+
-     (canEdit()&&movableSources(r).length?cabButton('移到回收站','remove',r.file,r.source):'')+
+     '<details class="fileExtra fileRowMenu"><summary aria-label="文件操作">'+uiIcon('more-horizontal',17)+'</summary><div class="filePop">'+
      (r.details?.length?cabButton('查看处理明细','detail',r.file):'')+
      (read?button('查看文字',r.pp_pages?'centerFile':'scan','link',r.file):'')+button('批注','notes','link',r.file)+
-     button('版本与归档','history','link',r.file)+'</div></details></div></td></tr>';
+     button('版本与归档','history','link',r.file)+
+     (canEdit()&&movableSources(r).length?cabButton('移到回收站','remove',r.file,r.source):'')+'</div></details></div></td></tr>';
  };
  $('#results').innerHTML=(rows.length?'<table class="fileRows"><thead><tr><th>文件名</th><th class="filePlace">归档目录</th><th>操作</th></tr></thead><tbody>'+
     rows.slice(page*40,page*40+40).map(line).join('')+'</tbody></table>':
@@ -335,7 +353,7 @@ function fileList(query,state){
 }
 document.addEventListener('click',e=>{
  for(const m of document.querySelectorAll('.fileExtra[open]')){
-   if(!m.contains(e.target)||e.target.closest('button[data-action]'))m.open=false;
+   if(!m.contains(e.target)||e.target.closest('button[data-action],button[data-bin]'))m.open=false;
  }
 },true);
 document.addEventListener('keydown',e=>{
@@ -352,11 +370,13 @@ function movableSources(r){
  return (r.source?[r]:filters.get('files')?.original?[]:r.sources||[]).filter(s=>s.source).map(s=>({file:r.file,path:s.source}));
 }
 function showMoves(list,trash){
+ const project=selectedProject,epoch=authEpoch;
+ const active=()=>current==='files'&&epoch===authEpoch&&project===selectedProject;
  const check=(label,id)=>'<label style="display:flex;align-items:center;gap:.6rem;overflow-wrap:anywhere"><input style="width:auto" type="checkbox" '+id+'>'+label+'</label>';
- const info=trash?'恢复会放回原目录。云盘同步失败时，确认原路径没有冲突后再重试。':'按所选来源移除，原件可恢复。压缩包内的独有文件会一起移除。已引用的资料受保护。多版本案卷需选择全部版本的来源。';
+ const info=trash?'恢复会放回原目录。'+(user.independent?'仅恢复当前项目的本地副本。':'云盘同步失败时，确认原路径没有冲突后再重试。'):'按所选来源移除，原件可恢复。压缩包内的独有文件会一起移除。已引用的资料受保护。多版本案卷需选择全部版本的来源。';
  modal(trash?'回收站':'移到回收站','', '<p>'+info+'</p>'+(list.length?
  check('全选 '+list.length+' 个来源','id="binAll"')+'<div style="max-height:45vh;overflow:auto">'+list.map((s,i)=>check(esc(s.path)+(trash?'　'+esc(s.status)+' · '+esc(s.removed.slice(0,10)):''),'data-pos="'+i+'"'+(!trash&&list.length===1?' checked':''))).join('')+'</div>'+
- '<div class="row">'+(trash?cabButton('恢复所选','恢复')+cabButton('重试同步','重试')+(user.level==='admin'&&list.some(s=>s.eligible)?cabButton('封存满 30 天的所选项','封存'):''):cabButton('移到回收站','回收'))+'</div>':
+ '<div class="row">'+(trash?cabButton('恢复所选','恢复')+(deliveryAccess()&&list.some(s=>s.status==='需处理')?cabButton('重试同步','重试'):'')+(user.level==='admin'&&list.some(s=>s.eligible)?cabButton('封存满 30 天的所选项','封存'):''):cabButton('移到回收站','回收'))+'</div>':
  (trash?'暂无回收记录':'当前目录没有可移除的上传来源。请在原始目录选择压缩包或上传件。')),'','');
  if(!list.length)return;
  const boxes=[...dialog.querySelectorAll('[data-pos]')];
@@ -364,6 +384,7 @@ function showMoves(list,trash){
  dialog.querySelectorAll('[data-bin]').forEach(btn=>btn.onclick=async e=>{
    e.stopPropagation();
    const action=btn.dataset.bin;
+   if(!active()||!btn.isConnected||!dialog.open||action==='重试'&&!deliveryAccess())return;
    const selected=boxes.filter(b=>b.checked).map(b=>list[Number(b.dataset.pos)]);
    if(!selected.length)return say('请先选择来源');
    if(selected.length>5000)return say('单次最多选择 5000 项，请分批操作');
@@ -373,13 +394,16 @@ function showMoves(list,trash){
    btn.disabled=true;
    try{
      await api('recycle',{action,items:selected.map(({file,path})=>({file,path}))});
-     dialog.close();await nav('files');say('已提交'+action+'，可在回收站核对同步结果');
-   }catch(err){say(err.message)}finally{btn.disabled=false}
+     if(!active())return;
+     dialog.close();await nav('files');if(active())say('已提交'+action+(user.independent?'，请核对本项目目录':'，可在回收站核对同步结果'));
+   }catch(err){if(active())say(err.message)}finally{btn.disabled=false}
  });
 }
 document.addEventListener('click',async e=>{
  const b=e.target.closest('[data-bin]');
  if(!b||current!=='files'||dialog.open)return;
+ const stamp=generation,project=selectedProject;
+ const active=()=>current==='files'&&stamp===generation&&project===selectedProject&&!dialog.open;
  const {bin,file,source}=b.dataset;
  const row=items.find(r=>r.file===file);
  try{
@@ -389,10 +413,11 @@ document.addEventListener('click',async e=>{
      if(!confirm('保留原包，展开并按包内文件识别归档？'))return;
      await api('files/'+file+'/expand',{});await nav('files');say('已加入解析队列');return;
    }
-   if(bin==='trash'){const result=await api('recycle');if(current==='files')showMoves(result.items,true);return}
+   if(bin==='trash'){const result=await api('recycle');if(active())showMoves(result.items,true);return}
    if(bin==='remove'&&user.independent&&row?.edition>1){
    const group=await api('files/'+file+'/sources');
-   return showMoves(group.items,false)
+   if(active())showMoves(group.items,false);
+   return
  }
  if(bin==='batch'||bin==='remove')showMoves(cabinetSelection.filter(r=>!file||r.file===file).flatMap(movableSources).filter(s=>!source||s.path===source),false);
  }catch(err){say(err.message)}

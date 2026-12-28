@@ -94,7 +94,7 @@ def install(app, one, rows, guard, audit, register, content):
         writing = request.method == 'POST'
         guard('admin', 'operator', 'lawyer')
         if writing:
-            if not g.cloud or g.user['level'] != 'operator':
+            if not g.cloud or (g.user['level'] != 'operator' and not g.get('team_work')):
                 abort(403)
             if set(g.body) != {'confirm', 'rev', 'sha', 'prior'} or g.body['confirm'] is not True \
                     or type(g.body['rev']) is not int or not isinstance(g.body['sha'], str):

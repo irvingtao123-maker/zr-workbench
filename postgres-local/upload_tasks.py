@@ -20,11 +20,18 @@ def sync(name,since):
             from zr.version v join desk.extraction e on e.file=v.id and e.engine=%s and e.sha=v.sha256
             join zr.location d on d.file=v.id where v.id=any(%s)""",(ENGINE,ids)).fetchall()
         c.execute('reset session authorization')
+        team=name=='zr_workbench' and c.execute("select to_regprocedure('hub.project_member()') member").fetchone()['member']
         for f in files:
             info=identify(f['excerpt'] or '')
             kind=info[0] if info else '资料'
             node={'补正':'claim-feedback','估值':'property-evidence','处置':'property-evidence','意见':'M41','程序':'claim-meeting'}.get(kind,'claim-filing')
-            actor=c.execute("""select login from desk.account where project_id=%s and enabled and level in ('operator','admin')
+            actor=None
+            if team:
+                actor=c.execute('''select d.actor as login from desk.delivery d
+                  join lateral hub.cloud_account(d.subject::uuid) a on a.login=d.actor and a.project_id=d.project_id
+                  where d.file=%s and d.project_id=%s and a.level in ('operator','lawyer')
+                  order by d.created limit 1''',(f['id'],project)).fetchone()
+            actor=actor or c.execute("""select login from desk.account where project_id=%s and enabled and level in ('operator','admin')
                order by login in (select actor from desk.delivery where file=%s) desc,level='operator' desc,login limit 1""",(project,f['id'])).fetchone()
             if not actor:continue
             key='intake:'+str(f['id'])

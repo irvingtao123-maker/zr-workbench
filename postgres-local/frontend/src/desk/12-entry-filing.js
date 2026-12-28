@@ -1,4 +1,9 @@
 async function finishCloudLogin(){
+  if(entry==='/recover'&&location.host==='localhost:19200'){signIn();return showRecovery()}
+  if(entry==='/signed-out'&&location.host==='localhost:19200'){
+    sessionStorage.setItem('zr-reauth','1');
+    return enterCloud();
+  }
   if(passwordEntry||entry==='/signed-out')return signIn();
   const hash=location.hash,match=/^#cloud-login(?:\.([a-f0-9]{24}))?$/.exec(hash);
   if(!hash.startsWith('#cloud-'))return enterCloud();
@@ -55,7 +60,7 @@ function renderRegister(proc,home){
     for(const event of home.events){
       const node=home.milestones.find(n=>n.id===event.node);
       const direct=event.tasks||[],next=node?.tasks.find(activeTask)||node?.tasks.find(t=>t.status==='预置待核');
-      const task=t=>button(t.title,'bizTask','link',t.id)+' · '+esc(t.status);
+      const task=t=>button(t.title,'bizTask','link',t.id)+' · '+esc(followStatus(t));
       const when=[event.reported&&(event.kind==='沟通'?'沟通日 ':'记录日 ')+event.reported,event.day&&'事项日 '+event.day].filter(Boolean).join(' · ');
       add(event.reported||event.day,[when,event.kind,event.title,event.note,event.source,...direct.map(t=>t.title)].join(' '),
         '<small>'+esc(when||'日期待核')+'</small><b>'+esc(event.title)+'</b>'+

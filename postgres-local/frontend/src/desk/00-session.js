@@ -23,23 +23,36 @@ function say(text){
   const box=dialog.open?dialog.querySelector('.error'):$('#msg');
   box.textContent=displayTerm(text);clearTimeout(timer);timer=setTimeout(()=>box.textContent='',5000);
 }
-async function api(path,data,blob=false){
-  const start=token,scope=authEpoch;
-  const res=await fetch(deskPrefix+'/api/'+path,{headers:{...projectHeaders(),Authorization:'Bearer '+token,...(data instanceof FormData?{}:{'Content-Type':'application/json'})},method:data?'POST':'GET',body:data instanceof FormData?data:data?JSON.stringify(data):undefined,cache:'no-store',credentials:'same-origin'});
+async function api(path,data,blob=false,localOnly=false,retry=2){
+  const start=token,scope=authEpoch,project=selectedProject;
+  const res=await fetch(deskPrefix+'/api/'+path,{headers:{...projectHeaders(),...(localOnly?{'X-Desk-Local-Minutes':'1'}:{}),Authorization:'Bearer '+token,...(data instanceof FormData?{}:{'Content-Type':'application/json'})},method:data?'POST':'GET',body:data instanceof FormData?data:data?JSON.stringify(data):undefined,cache:'no-store',credentials:'same-origin'});
   if(start!==token||scope!==authEpoch) throw Error('会话已变化');
+  const safeReplay=['upload','login','admin/login'].includes(path)&&res.headers.get('X-Desk-Retry')==='lock-rollback';
+  if((!data||safeReplay)&&!blob&&retry>0&&res.status===503&&res.headers.get('Retry-After')==='1'){
+    await new Promise(resolve=>setTimeout(resolve,retry===2?1000:2000));
+    if(start!==token||scope!==authEpoch||project!==selectedProject)throw Error('会话已变化');
+    return api(path,data,blob,localOnly,retry-1)
+  }
   if(res.status===401&&token)signIn();
   if(!res.ok)throw Error((await res.json()).error);
   return blob?res:res.json();
 }
 const button=(text,action,cls='',id='')=>'<button type="button" class="'+cls+'" data-action="'+action+'" data-id="'+esc(id)+'">'+esc(text)+'</button>';
+function uiIcon(name,size=16){
+  return '<svg class="uiIcon" aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 24 24"><use href="#i-'+esc(name)+'"/></svg>';
+}
+function iconButton(icon,text,action,cls='',id=''){
+  return '<button type="button" class="'+cls+'" data-action="'+action+'" data-id="'+esc(id)+'">'+uiIcon(icon)+esc(text)+'</button>';
+}
 const input=(name,label,type='text',props='required')=>'<label>'+label+'<input name="'+name+'" type="'+type+'" '+props+'></label>';
 const pass=input('password','新密码 · 至少 12 个字符','password','required minlength="12" maxlength="128" autocomplete="new-password"');
 const account=input('login','账号','text','required pattern="[a-z][a-z0-9_]{2,31}" autocomplete="username" placeholder="3 至 32 位小写字母、数字或下划线"');
-const deskPrefix=location.pathname.startsWith('/project-desk/')?'/project-desk':'';
+const deskPrefix=location.pathname.match(/^\/(workbench|project-desk)(?:\/|$)/)?.[0].replace(/\/$/,'')||'';
 const entry=location.pathname.slice(deskPrefix.length);
 const adminEntry=entry==='/admin',passwordEntry=adminEntry||entry==='/local';
 let authEpoch=0;
 function resetView(){
+  unmountPerson?.();unmountPerson=null;
   selectedProject='';catalog=null;revealTrials=false;
   filters.clear();claimDrafts.clear();reviewRows=[];checkSearch='';checkFilter='全部';authEpoch++;clearTimeout(cloudTimer);clearTimeout(timer);$('#msg').textContent='';
   if(typeof clearPractice==='function')clearPractice();
@@ -68,17 +81,18 @@ function cloudNotice(title,message,retry='使用云盘账号登录'){
   document.title=title+' · 中融信托';
   app.innerHTML='<section class="login card" aria-live="polite"><small>中融信托　/　项目工作台</small><h1>'+esc(title)+'</h1><p>'+esc(displayTerm(message))+'</p>'+
     (retry?button(retry,'loginCloud','primary'):'')+
-    '<div class="authLinks"><a href="'+deskPrefix+'/admin">本地管理员登录</a></div></section>';
+    (retry&&location.host==='localhost:19200'?button('忘记密码','teamRecover','link'):'')+
+    (location.host==='localhost:19200'?'':'<div class="authLinks"><a href="'+deskPrefix+'/local">本地成员登录</a></div>')+'</section>';
 }
 function releaseSession(){
   if(!token)return;
   fetch(deskPrefix+'/api/logout',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:'{}',keepalive:true,credentials:'same-origin'}).catch(()=>{});
 }
-async function explicitLogout(){
+async function explicitLogout(confirmed=null){
   const isCloud=user?.cloud===true;
   if(isCloud)sessionStorage.setItem('zr-reauth','1');
   try{
-    const result=await api('logout',{cloud:isCloud});
+    const result=confirmed||await api('logout',{cloud:isCloud});
     if(isCloud){
       // The cloud web client has its own OIDC ID token when the cloud UI was opened.
       const storageKey='oc_oAuth.user:'+location.origin+':web';
@@ -93,6 +107,7 @@ async function explicitLogout(){
         signIn();cloudNotice('正在退出','正在结束云盘登录会话，请稍候。','');
         const reply=await fetch(target,{credentials:'same-origin',redirect:'follow',cache:'no-store',signal:AbortSignal.timeout(10000)});
         if(!reply.ok)throw Error('云盘注销未确认');
+        if(location.host==='localhost:19200')return enterCloud();
         cloudNotice('已退出','工作台和云盘已退出，请重新登录。','再次登录');return
       }
       signIn();cloudNotice('已退出工作台','云盘注销尚未确认，请通过云盘账号菜单退出后再登录。','再次登录');return;
@@ -102,7 +117,7 @@ async function explicitLogout(){
 }
 async function enterCloud(){
   const stamp=++authEpoch;
-  cloudNotice('正在登录工作台','登录后将自动返回工作台。','');
+  cloudNotice('项目工作台','正在连接…','');
   try{
     const res=await fetch(deskPrefix+'/api/opencloud/ready',{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(8000)});
     const ready=res.ok&&(await res.json()).ready===true;
@@ -121,8 +136,8 @@ const views={
   checks:['申报核对','按原件重读，核算结果不修改申报原值。'],
   claims:['债权申报','按说明书保留原序号和费用原文。金额单位为元。','seq 序号|label 产品|amount 申报金额|principal 本金|interest 利息|fee_raw 费用原文|line_delta 行差额'],
   calcs:['计算底稿','两份参考表并列，空序号保持空白。','seq 申报行|source_seq 来源序号|cell 位置|start 起息日|cutoff 截止日|days 天数|rate 年率|rounded 利息（元）|match_state 对应状态'],
-  trace:['资金穿透','专项产品'],
-  contracts:['合同与份额','专项产品 · 申报行与合同的对应仍需复核。','seq 申报行|raw_label 期类|number 合同号|acquired 取得日|price 金额（元）|opening 期初份额|change 变动|closing 期末份额|status 核验'],
+  trace:['资金穿透','按当前产品和合同核对资金去向'],
+  contracts:['合同与份额','按合同核对取得日期和份额变动。尚未复核入账的合同不显示申报行。','seq 申报行|raw_label 期类|number 合同号|acquired 取得日|price 金额（元）|opening 期初份额|change 变动|closing 期末份额|status 核验'],
   payments:['资金核对','付款影像仅反映去账。候选匹配和用途冲突均未确认为到账。','day 交易时间|memo 用途原文|amount 付款额（元）|stage 阶段|number 候选合同|portion 匹配额|status 匹配状态|reason 依据'],
   holdings:['产品投向','披露数据属于计划整体，未分摊到本户。','name 信托计划|start 期初|end 期末|as_of 文内时点|status 核验|category 类别|amount 金额（元）|percent 比例（%）'],
   runs:['调查记录','仅保留历史检索。缺失的取回数量保持空白。','day 检索时间|provider 渠道|terms 查询词|status 运行状态|new_count 新增|fetched 取回|total 来源总数|coverage 覆盖情况'],
@@ -132,13 +147,13 @@ const views={
   govern:['金额核对','证据与口径'],
   center:['资料核验','复核中心'],
   cloud:['云盘资料','检查新增案卷和版本记录。','path 云盘路径|rev 版次|match 本地原卷'],
-  accounts:['账号与权限','共享访客仅可阅读指定脱敏稿。内部只读可见全部台账、文件目录和批注，经办人还可下载原件、办理任务和批注。']
+  accounts:['团队管理','项目成员可以办理和复核他人的事项。全卷只读成员可查看全部项目资料。']
 };
 // Original project navigation. Detail views use the same business entry and permissions.
 const projectGroups=[
- ['日常工作',[['home','工作概览','layout-dashboard'],['claims','项目台账','briefcase-business'],['tasks','项目跟进','calendar-days'],['files','项目资料','files']]],
- ['资产与资金',[['trace','产品投向追踪','network'],['disposal','资产处置','landmark'],['valuation','资产估值','scale']]],
- ['债权与法务',[['checks','债权申报','wallet'],['procedure','法律行动','notebook-pen'],['opinion','初步法律判断','file-search'],['review','审查与复核','file-check']]]
+ ['日常工作',[['home','工作概览','layout-dashboard'],['claims','项目台账','book-open'],['tasks','项目跟进','list-checks'],['files','项目资料','folder-closed']]],
+ ['资产与资金',[['trace','产品投向追踪','network'],['disposal','资产处置','layers'],['valuation','资产估值','chart-no-axes-combined']]],
+ ['债权与法务',[['checks','债权申报','files'],['procedure','法律行动','scale'],['opinion','初步法律判断','notebook-pen'],['review','审查与复核','clipboard-check']]]
 ];
 const sections={
  claims:[['claims','申报明细'],['board','交付材料']],
@@ -151,7 +166,7 @@ const sectionOf=key=>user.level==='guest'?'shares':Object.keys(sections).find(ro
 const canVisit=key=>{
  if(user.independent&&key==='cloud')return false;
  if(user.level==='guest')return key==='shares';
- if(key==='accounts'||key==='shares')return user.level==='admin';
+ if(key==='accounts'||key==='shares')return user.level==='admin'||user.teamOwner===true;
  if(['board','log','cloud','center','govern','filing','disposal','valuation','procedure','opinion','review'].includes(key))return canReadFile();
  return Object.hasOwn(views,key);
 };

@@ -1,5 +1,6 @@
 let cloudTimer;
 function cloudView(h){
+ refreshDrive(h.drive);
  clearTimeout(cloudTimer);
  const state=generation;
  cloudTimer=setTimeout(async function renewCloud(){

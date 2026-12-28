@@ -70,9 +70,9 @@ def install(app,one,rows,guard,field,audit):
           where j.project_id=%s and x.decision in ('建议关联','建议排除','待补证','复核退回')
           order by j.path,j.id,x.idx""",(g.name,g.p))
         for item in items:
-            item['can_act']=item['editable'] and (
+            item['can_act']=item['editable'] and bool((g.get('team_work') and item['decision'] in ('复核退回','待补证')) or (
                 not item['mine'] and item['decision'] in ('建议关联','建议排除','待补证')
-                if g.user['level']=='lawyer' else item['decision'] in ('待补证','复核退回'))
+                if g.user['level']=='lawyer' or g.get('team_work') else item['decision'] in ('待补证','复核退回')))
         return dict(items=items)
     @app.get('/api/cloud/claim/<int:seq>')
     def oc_candidates(seq):
@@ -210,7 +210,7 @@ def install(app,one,rows,guard,field,audit):
         if revision!=(old['revision'] if old else 0):abort(409)
         if review:
             if not old or old['decision'] not in ('建议关联','待补证','建议排除') or old['seq']!=seq:abort(409)
-            if old['actor']==g.name:abort(409,'请由其他律师独立复核')
+            if old['actor']==g.name:abort(409,'请由另一位项目成员独立复核')
             if old['decision']=='待补证' and decision=='复核通过':abort(409,'请经办人补齐材料并重新提出建议后再复核')
         elif old and old['decision'] not in ('复核退回','待补证'):abort(409,'已有处理建议，请等待复核')
         if not one('select 1 from hub.job where id=%s',(jid,)):abort(409)

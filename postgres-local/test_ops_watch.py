@@ -208,6 +208,10 @@ app.logger.warning('DO_NOT_LOG')
         self.addCleanup(os.umask, previous)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(ops.main(['backups-on']), 0)
+            # First tick starts workers. Running pg_dump at that point races schema installation.
+            first=self.w.tick()
+            self.assertEqual((first['web'],first['backup']),('waiting','waiting'))
+            self.assertIsNone(self.w.backup)
             self.assertEqual(self.w.tick()['backup'], 'running')
             self.w.backup.wait(timeout=5)
             with patch.object(ops, 'recent_backup',return_value={'state':'stale','snapshots':27}):
@@ -259,10 +263,20 @@ web_check = lambda: ('ok', [])
                     break
                 time.sleep(.1)
 
+    def test_bad_assets_do_not_skip_due_backup_after_boot(self):
+        (self.root/'disaster.py').write_text("import sys;sys.exit(0)")
+        (self.base/'ops.backups').touch()
+        self.assertEqual(self.w.tick()['backup'],'waiting')
+        with patch.object(ops,'web_check',return_value=('wrong_assets',[])):
+            result=self.w.tick()
+        self.assertEqual(result['backup'],'running')
+        self.assertIn('web_wrong_assets',result['alerts'])
+        self.w.backup.wait(timeout=5)
+
     def test_backup_and_agent(self):
         self.assertEqual(self.w.backups(False,True), 'off')
         self.assertEqual(self.w.backups(True,False), 'waiting')
-        (self.root/'disaster.py').write_text("import sys;sys.exit(0 if sys.argv[1:]==['backup','--if-older','24'] else 1)")
+        (self.root/'disaster.py').write_text("import sys;sys.exit(0 if sys.argv[1:]==['backup','--if-older','12'] else 1)")
         self.assertEqual(self.w.backups(True,True), 'running')
         self.w.backup.wait(timeout=5)
         self.assertEqual(self.w.backups(True,True), 'ok')

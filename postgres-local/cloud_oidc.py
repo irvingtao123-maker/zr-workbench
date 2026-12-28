@@ -11,7 +11,12 @@ from werkzeug.exceptions import HTTPException
 ORIGIN='https://localhost:19200'
 CLIENT='zr-local-pg'
 RETURN=ORIGIN+'/project-desk/oidc/callback'
-CERT=__import__('deployment').CLOUD_HOME/'tls/localhost-leaf.crt'
+try:
+    from deployment import CLOUD_HOME
+except ModuleNotFoundError as e:
+    if e.name!='deployment':raise
+    CLOUD_HOME=Path(__file__).resolve().parents[1]/'OpenCloud联调/.local'
+CERT=CLOUD_HOME/'tls/localhost-leaf.crt'
 LOCK=threading.Lock()
 PENDING={}
 TICKETS={}
@@ -132,7 +137,7 @@ def browser_start():
         if key not in BROWSERS:
             if len(BROWSERS)>=128:abort(429)
             key=secrets.token_urlsafe(32)
-        BROWSERS[key]=(time.monotonic()+8*3600,)
+        BROWSERS[key]=(time.monotonic()+8*3600,*BROWSERS.get(key,())[1:])
         return key
 
 def invalidate_browser(key):
@@ -168,7 +173,10 @@ def require_current(one):
     if take_login(uid,one)!=g.user:
         discard(g.digest)
         abort(401,'云盘授权已变化或同步暂停，请核对后重新登录')
-    try:check(graph(access)==uid)
+    try:
+        me=cloud('/graph/v1.0/me',access=access)
+        check(me.get('accountEnabled',True) is True and str(UUID(me['id']))==uid)
+        g.cloud_profile=me
     except Exception:
         discard(g.digest)
         abort(401,'云盘会话已失效，请重新登录')
@@ -187,10 +195,13 @@ def install(app,one,audit):
         flow=secrets.token_hex(12) if request.args.get('parallel')=='1' else ''
         if flow:state=flow+'.'+state
         browser=browser_start()
-        key=fresh(PENDING,300,state,nonce,verifier,browser)
+        with LOCK:
+            challenge=bool(BROWSERS.get(browser,())[1:])
+        prompt=challenge or request.cookies.get(REAUTH)=='1' or request.args.get('reauth')=='1'
+        key=fresh(PENDING,300,state,nonce,verifier,prompt,browser)
         params=dict(response_type='code',client_id=CLIENT,redirect_uri=RETURN,scope='openid profile',
             state=state,nonce=nonce,code_challenge_method='S256',code_challenge=encode(hashlib.sha256(verifier.encode()).digest()))
-        if request.cookies.get(REAUTH)=='1' or request.args.get('reauth')=='1':params['prompt']='login'
+        if prompt:params['prompt']='login'
         res=redirect(ORIGIN+'/signin/v1/identifier/_/authorize?'+urlencode(params),303)
         res.set_cookie(BROWSER+flow,key,path=PREFIX+'/oidc',httponly=True,secure=SECURE,samesite='Lax',max_age=300)
         res.set_cookie(SSO_BROWSER,browser,path='/',httponly=True,secure=SECURE,samesite='Lax',max_age=8*3600)
@@ -203,7 +214,7 @@ def install(app,one,audit):
         ticket=None
         try:
             check(entry and 'error' not in request.args and len(request.args.getlist('state'))==1)
-            _,state,nonce,verifier,browser=entry
+            _,state,nonce,verifier,prompt,browser=entry
             check(browser_id()==browser)
             check(hmac.compare_digest(state,request.args['state']))
             check(request.args.getlist('iss') in ([],[ORIGIN]))
@@ -213,6 +224,8 @@ def install(app,one,audit):
             with LOCK:
                 prune()
                 check(browser in BROWSERS and len(TICKETS)<128)
+                check(prompt or not BROWSERS[browser][1:])
+                if prompt:BROWSERS[browser]=BROWSERS[browser][:1]
                 ticket=secrets.token_urlsafe(32)
                 TICKETS[ticket]=(time.monotonic()+35,*grant,browser)
         except AuthError as e:app.logger.warning('local OpenCloud verification: %s',str(e))
@@ -234,6 +247,10 @@ def install(app,one,audit):
         g.user=take_login(uid,one)
         if not g.user:abort(403,'该云盘账号尚未绑定、无有效授权，或同步状态需要核对')
         name=g.user['login']
+        if app.config.get('TEAM_ACCOUNTS') and g.user['level'] in ('reader','lawyer'):
+            one("select pg_advisory_xact_lock(hashtextextended('team:'||%s,0))",(name,))
+            with LOCK:
+                if browser not in BROWSERS or BROWSERS[browser][1:]:abort(401)
         one("select login from desk.account where login=%s for share",(name,))
         if take_login(uid,one)!=g.user:abort(403)
         token=secrets.token_urlsafe(32)

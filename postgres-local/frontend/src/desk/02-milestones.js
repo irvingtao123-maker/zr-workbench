@@ -1,14 +1,25 @@
 function supplementList(items){
  if(!items?.length)return '';
  return '<details class="taskRefs supplements"><summary>补充材料待核 · '+items.length+' 份（未计入申报）</summary>'+
- items.map(x=>'<article>'+button(esc(x.title),'history','link',x.file)+' · 第 '+x.edition+' 版　'+esc(x.kind)+' · '+esc(x.status)+
+ items.map(x=>'<article>'+button(x.title,'history','link',x.file)+' · 第 '+x.edition+' 版　'+esc(x.kind)+' · '+esc(x.status)+
  (x.seq?button('第 '+x.seq+' 笔','openClaim','link',x.seq):'')+
  '<small>'+esc([x.product,x.summary,x.extra].filter(Boolean).join(' · '))+'</small></article>').join('')+'</details>';
 }
-function nodeList(h,phase){
-  return h.milestones.filter(n=>n.phase===phase).map(n=>
-    '<button type="button" data-node="'+esc(n.id)+'"><strong>'+esc(n.name)+'</strong><small>'+
-      esc(nodeSummary(n))+'</small></button>').join('');
+const milestoneIcons={
+  M11:'file-text', M12:'files', M13:'circle-user-round',
+  M21:'files', M22:'combine', M23:'folder-tree',
+  'claim-filing':'file-output','claim-feedback':'file-search','claim-meeting':'calendar-days',
+  'property-evidence':'scan-search',M41:'file-check',M42:'bell',M43:'folder-closed'
+};
+function nodeList(h,phase,compact=false){
+  return h.milestones.filter(n=>n.phase===phase).map(n=>{
+    const info=nodeSummary(n);
+    const title='<strong>'+esc(n.name)+'</strong>';
+    const infoText='<small>'+esc(info||'查看核查步骤')+'</small>';
+    const content=compact?uiIcon(milestoneIcons[n.id]||'list-checks',17)+
+      '<span>'+title+(info?infoText:'')+'</span>'+uiIcon('chevron-right',14):title+infoText;
+    return '<button type="button" data-node="'+esc(n.id)+'" title="查看核查步骤">'+content+'</button>';
+  }).join('');
 }
 function filingEvidence(h){
   const rows=h.milestones.find(n=>n.id==='claim-filing')?.records;
@@ -30,20 +41,41 @@ function filingEvidence(h){
   return '';
 }
 function newestFollow(a,b){return b.day.localeCompare(a.day)||(b.logged||'').localeCompare(a.logged||'')}
-function progressBrief(h){
+function progressRegistrations(rows){
+  // Keep all audited revisions in storage. A new source supporting the same
+  // automatic stage is not a second milestone. Never hide a human registration.
+  return rows.filter((r,i)=>{
+    const last=rows[i-1];
+    return r.actor!=='system_auto'||last?.actor!=='system_auto'||
+      r.phase!==last.phase||r.stage!==last.stage||r.note!==last.note;
+  });
+}
+function progressBrief(h,compact){
   const p=h.project,latest=h.milestones.flatMap(n=>n.updates||[]).sort(newestFollow)[0];
-  const recent=latest&&latest.day>(p.at?.slice(0,10)||h.events[0]?.reported||'');
+  // An automatic upload timestamp is not the business date of the meeting.
+  const derived=h.milestones.some(n=>n.progressBasis?.length);
+  const recent=latest&&(derived||latest.day>(p.at?.slice(0,10)||h.events[0]?.reported||''));
   const event=recent?{...latest,reported:latest.day}:p.registered?null:h.events[0],hasNote=!!p.note&&!recent;
   const basis=hasNote?p.at?.slice(0,10):event?.reported;
-  const source=hasNote?'进度登记':(event?.kind||'')+'记录'+(recent&&event.source?' · '+event.source:'');
+  const source=hasNote?'进度登记':event?.material||(event?.kind||'')+'记录'+(recent&&event.source?' · '+event.source:'');
   const text=hasNote?p.note:event?.kind==='沟通'?'据反馈，'+event.title.replace(/^经办沟通[：:]/,''):event?.title;
   const auto=h.milestones.flatMap(n=>n.updates||[]).filter(x=>x.actor==='system_auto').sort(newestFollow);
-  const proof=[filingEvidence(h),auto.length?'资料反馈（待核） '+(auto[0].day||'日期待核')+' · '+auto.filter(x=>x.day===auto[0].day).map(x=>x.title).join('；'):''].filter(Boolean).join(' ');
+  const sameDay=auto.filter(x=>x.day===auto[0].day);
+  const statements=[...new Set(sameDay.map(x=>x.title.replace(/（待核）$/,'')))];
+  const live=event?.actor==='system_auto';
+  const conflict=sameDay.some(x=>x.conflict);
+  const mark=conflict?'（反馈冲突，需核实）':'（待核）';
+  const proof=[!live&&statements.length?'资料反馈'+mark+' '+auto[0].day+' · '+statements.join('；'):'',
+    derived&&recent?p.note:'',filingEvidence(h)].filter(Boolean).join(' ');
+  const summary=live?statements.join('；')+mark:text;
+  const sources=[...new Map(sameDay.flatMap(x=>x.files||[]).map(f=>[f.file,f])).values()];
+  const ref=!canReadFile()||!sources.length?'':sources.length===1?button('查看依据','history','link',sources[0].file):
+    '<details class="taskRefs"><summary>查看依据 · '+sources.length+' 份</summary>'+followFiles(sources)+'</details>';
   if(!text&&!proof)return '';
-  return '<div class="msBrief">'+(text?'<div><span>'+esc([basis,source].filter(Boolean).join(' · '))+
-    '</span><b>'+esc(text)+'</b></div>':'')+(proof?'<div class="msProof">'+esc(proof)+'</div>':'')+'</div>';
+  return '<div class="msBrief">'+(text?'<div><span>'+(compact?uiIcon('calendar-days'):'')+esc([basis,source].filter(Boolean).join(' · '))+
+    '</span><b>'+esc(summary)+'</b>'+(live?ref:'')+'</div>':'')+(proof?'<div class="msProof">'+esc(proof)+(!live?ref:'')+'</div>':'')+'</div>';
 }
-function projectPath(h){
+function projectPath(h,compact=false){
   const p=h.project,here=Object.hasOwn(projectPhases,p.phase)?p.phase:'';
   const stage=Object.hasOwn(filingStages,p.stage)?filingStages[p.stage]:'待登记';
   const track=Object.entries(projectPhases).map(([k,label],i)=>{
@@ -55,10 +87,10 @@ function projectPath(h){
     '<span class="msStage">申报环节 · '+stage+(p.status==='迁移待复核'&&!p.registered?'（待核实）':'')+'</span>'+
     (canReadFile()?'<div><button type="button" class="link" id="msHistory">阶段记录</button>'+
       button('全部进展','followLog','link')+
-      (canEdit()?'<button type="button" class="link" id="msEdit">登记进度</button>':'')+'</div>':'')+
+      (canEdit()?'<button type="button" class="'+(compact?'primary deskAction':'link')+'" id="msEdit">'+(compact?uiIcon('plus',15):'')+'登记进度</button>':'')+'</div>':'')+
     '</div><div class="msTrack" role="group" aria-label="项目阶段">'+track+'</div>'+
     (!here?'<p class="muted">当前阶段待登记，可点选阶段查看办理节点。</p>':'')+
-    progressBrief(h)+'<div class="msNodes" aria-live="polite" aria-label="'+esc(here?projectPhases[here]+'办理节点':'办理节点')+'">'+nodeList(h,here)+'</div></section>';
+    progressBrief(h,compact)+'<div class="msNodes" aria-live="polite" aria-label="'+esc(here?projectPhases[here]+'办理节点':'办理节点')+'">'+nodeList(h,here,compact)+'</div></section>';
 }
 function progressForm(project){
   if(!canEdit())return;
@@ -75,12 +107,16 @@ function progressForm(project){
 async function progressHistory(h){
   const stamp=generation;
   const {items}=await api('project-progress');
-  if(generation!==stamp||current!=='home')return;
-  const entries=items.map(x=>'<article><b>'+esc(projectPhases[x.phase])+' · '+esc(filingStages[x.stage])+'</b><small>'+
+  if(generation!==stamp||!['home','tasks'].includes(current))return;
+  const entries=progressRegistrations(items).map(x=>'<article><b>'+esc(projectPhases[x.phase])+' · '+esc(filingStages[x.stage])+'</b><small>'+
     esc(x.at)+'　'+esc(displayTerm(x.actor))+'</small><div class="msNote">'+esc(x.note)+'</div></article>').join('');
   const past=h.events.map(e=>'<article><b>'+esc(e.title)+'</b><small>'+esc(e.kind)+'记录　'+esc(e.reported)+
     (e.day?'　发生日　'+esc(e.day):'')+'</small><div>'+esc(e.note||'')+'</div><small>'+esc(e.source)+'</small></article>').join('');
-  modal('阶段记录','',entries+past||'<p>暂无进度登记或沟通记录。</p>','','');
+  const basis=h.milestones.flatMap(n=>n.progressBasis||[]);
+  const refs=basis.length?'<details class="taskRefs"><summary>当前阶段依据 · '+basis.length+' 份</summary>'+followFiles(basis)+'</details>':'';
+  const auto=h.milestones.flatMap(n=>(n.updates||[]).filter(x=>x.actor==='system_auto').map(x=>({...x,nodeName:n.name}))).sort(newestFollow);
+  const evidence=auto.map(x=>'<article>'+button(x.title,'followEntry','link',x.id)+'<small>'+esc(x.day+' · '+x.nodeName)+'</small></article>').join('');
+  modal('阶段记录','',refs+entries+evidence+past||'<p>暂无进度登记或沟通记录。</p>','','');
 }
 function showMilestone(n,h){
   const targets=(nodeDestinations[n.id]||[]).filter(([key])=>canVisit(key)).map(([key,label])=>
@@ -90,10 +126,10 @@ function showMilestone(n,h){
   const events=h.events.filter(e=>e.node===n.id).map(e=>'<p class="msEvent">'+esc(e.reported)+' · '+esc(e.kind)+'　'+esc(e.title)+
     (e.note?'<small>'+esc(e.note)+'</small>':'')+'</p>').join('');
   const loose=n.tasks.filter(t=>!n.steps.some(s=>s.id===t.step)).map(t=>
-    '<div class="msRecord">'+button(t.title,'bizTask','link',t.id)+'<small>'+esc(t.status)+'</small></div>').join('');
+    '<div class="msRecord">'+button(t.title,'bizTask','link',t.id)+'<small>'+esc(followStatus(t))+'</small></div>').join('');
   const steps=n.steps.map((s,i)=>{
     const related=n.tasks.filter(t=>t.step===s.id);
-    const tasks=related.map(t=>'<div class="msRecord">'+button(t.title,'bizTask','link',t.id)+'<small>'+esc(t.status)+'</small></div>').join('');
+    const tasks=related.map(t=>'<div class="msRecord">'+button(t.title,'bizTask','link',t.id)+'<small>'+esc(followStatus(t))+'</small></div>').join('');
     const stepNotes=(n.updates||[]).filter(e=>e.step===s.id).map(e=>'<div class="msRecord">'+button(e.title,'followEntry','link',e.id)+'<small>'+esc(e.day)+' · '+esc(e.kind)+'</small></div>').join('');
    const add=canEdit()&&!related.some(t=>t.status!=='已完成')?
       '<button type="button" class="link" data-step="'+esc(s.id)+'">建立跟进</button>':'';
@@ -125,7 +161,7 @@ function bindProjectPath(h){
   const path=$('#milestones'),nodes=path.querySelector('.msNodes');
   path.querySelectorAll('[data-phase]').forEach(b=>b.onclick=()=>{
     path.querySelectorAll('[data-phase]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
-    nodes.innerHTML=nodeList(h,b.dataset.phase);
+    nodes.innerHTML=nodeList(h,b.dataset.phase,!!path.closest('.homeSheet'));
     nodes.setAttribute('aria-label',projectPhases[b.dataset.phase]+'办理节点');
   });
   nodes.onclick=e=>{
@@ -139,11 +175,15 @@ function bindProjectPath(h){
 function overview(h){
   const s=h.stats;items=h.issues;
   const priv=canReadFile();
-  const summary=[['申报明细合计（元）',money(s.total),'claims'],['申报记录',s.lines+' 笔','checks'],
-    ['项目资料',s.docs+' 份','files'],['未结任务',s.pending+' 项','tasks']];
-  const totals=summary.map(([label,value,key])=>{
+  const summary=[['申报明细合计（元）',money(s.total),'claims'],[s.principal!=null?'台账本金（元） · '+s.lines+' 笔':'申报记录',s.principal!=null?money(s.principal):s.lines,'checks',s.principal!=null?'':'笔'],
+    ['项目资料',s.docs,'files','份'],['未结任务',s.pending,'tasks','项']];
+  if(!s.lines && h.drafts?.n){
+    summary[0]=['原件本金小计（元）',money(h.drafts.principal),'claims'];
+    summary[1]=['申报草稿（待核）',h.drafts.n,'checks','笔'];
+  }
+  const totals=summary.map(([label,value,key,unit])=>{
     const task=key==='tasks';
-    return '<button type="button" data-action="'+(task?'taskRange':'nav')+'" data-id="'+(task?'全部未结':key)+'"><small>'+label+'</small><b>'+esc(value)+'</b></button>';
+    return '<button type="button" data-action="'+(task?'taskRange':'nav')+'" data-id="'+(task?'全部未结':key)+'"><small>'+label+uiIcon('chevron-right',14)+'</small><b>'+esc(value)+'</b>'+(unit?' <span>'+unit+'</span>':'')+'</button>';
   }).join('');
   const shortcuts=priv?[
     [h.assigned,'我的待办','taskRange','我的待办'],[h.overdue,'已过期','taskRange','已过期'],
@@ -157,7 +197,7 @@ function overview(h){
     (h.schedule_count>8?'<small>项目期限共 '+h.schedule_count+' 项</small>':'')+'</div>'+
     table('deadline 期限|title 事项|stage 进度或安排',agenda.map(x=>({...x,
       deadline:x.due?x.due+(x.due<h.today?' · 已过期':x.due===h.today?' · 今天':''):'待定',
-      stage:x.task?x.status:x.kind+(x.owner?' · '+displayTerm(x.owner):'')})),
+      stage:x.task?followStatus(x):x.kind+(x.owner?' · '+displayTerm(x.owner):'')})),
       x=>x.task?button(mayHandle(x)?'去办理':'查看任务','bizTask','link',x.id):button('查看通知','openSchedule','link',x.id))+
     (h.assigned>10?'<small>仅列出前 10 项个人待办，可通过「我的待办」查看全部。</small>':''):'';
   const diffs=items.map(r=>({...r,observed:formatDifference(r.observed),expected:formatDifference(r.expected)}));
@@ -167,13 +207,23 @@ function overview(h){
       r=>button('核对差异','openIssue','link',r.id))+'</div>':'';
   const past=!priv&&h.events?.length?'<details class="homePast"><summary>程序记录 · '+h.events.length+' 项</summary>'+
     table('title 事项|reported 沟通日|day 发生日|note 说明',h.events)+'</details>':'';
-  return '<section class="card homeSheet">'+projectPath(h)+'<div class="homeTotals">'+totals+'</div>'+
+  return '<section class="card homeSheet"><div class="homeTotals">'+totals+'</div>'+projectPath(h,true)+
     (shortcuts?'<div class="homeShortcuts">'+shortcuts+'</div>':'')+
     (next?'<div class="homeQueue">'+next+'</div>':'')+issues+past+'</section>';
 }
+function homeOrigin(data,pending,confirmed,unmatched,shares,payments){
+  return '<section class="card homeOrigin" data-origin><div class="row"><h3>原件建档</h3>'+
+    '<button type="button" class="link" data-action="nav" data-id="checks">逐笔核对'+uiIcon('arrow-right',15)+'</button></div>'+
+    pending+'<p><span>合同 <b>'+data.rows.length+'</b> 笔</span><span>份额凭证 <b>'+shares+
+    '</b> 笔</span><span>单笔付款候选 <b>'+payments+'</b> 笔</span><span>原件识别本金（与台账不叠加） <b>'+
+    esc(money(data.total))+'</b> 元</span></p>'+
+    (unmatched||confirmed?'<div class="originProgress">'+(unmatched+confirmed).replace(/^ · /,'')+'</div>':'')+'</section>';
+}
 let items=[],page=0;
+const canDownloadOriginal=()=>canReadFile()||(user.team&&user.level==='reader');
 const canReadFile=()=>['admin','operator','lawyer'].includes(user.level);
-const canEdit=()=>['admin','operator'].includes(user.level);
+const canSubmitCase=()=>canEdit()||user?.contribute===true;
+const canEdit=()=>['admin','operator'].includes(user.level)||user.teamWork===true;
 function list(){
   const query=$('#search').value.trim().toLowerCase(), filter=$('#filter')?.value||'';
   if(current==='files')return fileList(query,filter);
@@ -196,6 +246,23 @@ function list(){
   $('#results').innerHTML=table(spec,visible,visible.some(action)?action:null)+'<div class="row pager"><small>共 '+data.length+' 条　 第 '+(page+1)+' / '+Math.max(1,Math.ceil(data.length/40))+' 页</small><div>'+(page?button('上一页','prev'):'')+((page+1)*40<data.length?button('下一页','next'):'')+'</div></div>';
 }
 function admin(h){
+ if(h.directory){
+  const members=new Map(h.members.map(x=>[x.login,x]));
+  const rows=h.accounts.map(a=>{
+   const m=members.get(a.login);
+   return {...a,managed:m?.managed,code:a.login===user.login&&user.teamOwner?'统一登录':a.login,label:m?.label||a.login,
+    role:a.login===user.login&&user.teamOwner?'项目管理员':a.level==='admin'?'系统管理员':a.cloud?(a.level==='reader'?'全卷只读':'项目成员'):roles[a.level],
+    state:m?.pending?'同步中':a.enabled?'已启用':'已停用'};
+  });
+  return '<section class="card"><div class="row"><h2>项目成员</h2>'+button('新增成员','teamCreate','primary')+button('本地账号','create','link')+'</div>'+
+    table('label 姓名|code 登录账号|role 项目权限|state 状态',rows,a=>{
+     if(a.level==='admin'||a.cloud&&!a.managed)return a.cloud?'项目负责人':'';
+     if(!a.managed)return (a.level==='guest'?'':button('调整权限','role','link',a.login))+button(a.enabled?'停用':'启用',a.enabled?'disable':'enable','link',a.login)+button('重置密码','reset','link',a.login);
+     return (a.enabled?button('调整权限','teamRole','link',a.login)+button('重置密码','teamReset','link',a.login):'')+
+       (a.state==='同步中'?button('取消授权','teamDisable','link',a.login):button(a.enabled?'停用':'启用',a.enabled?'teamDisable':'teamEnable','link',a.login))
+    })+'</section><section class="card"><h2>最近操作</h2>'+table('time 时间|actor 操作人|action 操作|target 对象',h.log)+'</section>';
+ }
+
   return '<section class="card"><div class="row"><h2>项目账号</h2>'+button('新增账号','create','primary')+'</div>'+table('login 账号|role 权限|state 状态',h.accounts.map(a=>({...a,role:roles[a.level]+(a.cloud?' · 云盘账号':''),state:a.enabled?'启用':'停用'})),a=>a.level==='admin'?'':(a.cloud||a.level==='guest'?'':button('调整权限','role','link',a.login))+button(a.enabled?'停用':'启用',a.enabled?'disable':'enable','link',a.login)+(a.cloud?'':button('重置密码','reset','link',a.login)))+'</section><section class="card"><h2>最近操作 · 最多 100 条</h2>'+table('time 时间|actor 账号|action 操作|target 对象',h.log)+'</section>';
 }
 const filters=new Map(),claimDrafts=new Map();

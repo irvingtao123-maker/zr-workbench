@@ -6,8 +6,13 @@ from collections import defaultdict
 from flask import g,abort,send_file
 from psycopg.types.json import Jsonb
 import openpyxl
-from support.local_case import WORD,word_text,docx_xml,claim_summary
-from support.archive_classification import NAMES,classify_document
+try:
+    from support.local_case import WORD,word_text,docx_xml,claim_summary
+    from support.archive_classification import NAMES,classify_document
+except ModuleNotFoundError as e:
+    if e.name!='support':raise
+    from local_case import WORD,word_text,docx_xml,claim_summary
+    from archive_classification import NAMES,classify_document
 from scan_local import recognize
 
 def sha(b):return hashlib.sha256(b).hexdigest()
@@ -21,7 +26,21 @@ def product_key(label):
 def statement(xml,key):
     # Locate the two roles by their headers. Ambiguous templates require review.
     from copy import deepcopy
-    body=xml.find(WORD+'body')
+    ordered=deepcopy(xml)
+    body=ordered.find(WORD+'body')
+    # Normalise only a private parse copy. Formatting runs in Word often
+    # separate the colon, the currency and the amount. Do not alter the file.
+    heading=re.compile(r'申报债权总额\s*[：:]?\s*(?:人民币)?\s*((?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d{1,2})?)\s*元')
+    count=0
+    for p in body.findall(WORD+'p'):
+        text=word_text(p)
+        normalized,n=heading.subn(lambda m:'申报债权总额 '+m[1].replace('，',',')+' 元',text)
+        if not n:continue
+        count+=n
+        cells=list(p.iter(WORD+'t'))
+        cells[0].text=normalized
+        for cell in cells[1:]:cell.text=''
+    if count!=1:raise ValueError('申报总额缺失或不唯一')
     tables=body.findall(WORD+'tbl')
     def pick(headers):
         hits=[t for t in tables if [word_text(c) for c in t.find(WORD+'tr').findall(WORD+'tc')][:len(headers)]==headers]
@@ -29,11 +48,20 @@ def statement(xml,key):
         return hits[0]
     first=pick(['信托产品名称','债权金额（元）'])
     second=pick(['信托产品名称','本金（元）','利息（元）','利率','起算时点','诉讼费'])
-    ordered=deepcopy(xml)
-    target=ordered.find(WORD+'body')
-    for t in target.findall(WORD+'tbl'):target.remove(t)
-    target.extend([first,second])
+    for t in tables:body.remove(t)
+    body.extend([first,second])
+    totals={}
+    for table,fields in [(first,[(1,'tableTotal')]),(second,[(1,'principal'),(2,'interest'),(5,'costs')])]:
+        last=table.findall(WORD+'tr')[-1]
+        cells=[word_text(c) for c in last.findall(WORD+'tc')]
+        if cells and cells[0] in ('合计','总计','合计（元）','总计（元）'):
+            for col,field in fields:
+                if col>=len(cells) or not re.fullmatch(r'(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d{1,2})?',cells[col]):
+                    raise ValueError('合计行金额格式待核')
+                totals[field]=D(cells[col].replace(',','').replace('，',''))
+            table.remove(last)
     doc=claim_summary(ordered,str(key))
+    if any(D(doc[k])!=v for k,v in totals.items()):raise ValueError('合计行与逐笔明细不符')
     word={w['sequence']:w for w in doc['items']}
     for tr in second.findall(WORD+'tr')[1:]:
         cols=[word_text(c) for c in tr.findall(WORD+'tc')]
@@ -51,6 +79,54 @@ def ledger_sheet(book):
     if len(hits)!=1:raise ValueError('计息底稿缺失或不唯一')
     return hits[0]
 
+def sheet_basis(sheet,n):
+    # Legacy sheets without an explicit basis keep the documented trial convention.
+    cols=[c.column for c in sheet[1] if str(c.value).strip() in ('年基数','计息年基数','计息基数','年计息天数')]
+    if not cols:return 365
+    if len(cols)!=1:raise ValueError('年基数列不唯一')
+    value=str(sheet.cell(n,cols[0]).value).strip().removesuffix('天')
+    if value not in ('360','365','366'):raise ValueError('底稿年基数待核')
+    return int(value)
+
+def template_row(line):
+    row=dict(line,basis=None)
+    calculations=line.get('checks') or []
+    if calculations and not set(line.get('flags',())) & {
+            '底稿不一致','入库参数差异','说明书与底稿起息日不同','利率或期间差异','底稿计算差异'}:
+        c=calculations[0]
+        row.update(basis=c['base'],start=c['start'],until=c['end'],days=c['days'],maturity=c['maturity'])
+    return row
+
+def consistent_calculations(checks,files):
+    return (bool(files) and len(checks)==len(files) and {x['file'] for x in checks}==set(files)
+        and len({tuple(x[k] for k in ('interest','days','rate','principal','start','end','base','maturity')) for x in checks})==1)
+
+def current_workbooks(rows, line_ids):
+    """Preserve the set of expected documents even while a new edition has no calculation.
+
+    A hidden version is evidence of a gap, never a source of amounts or titles.
+    A document may have many old editions but exactly one active calculated one.
+    """
+    expected=set()
+    active=defaultdict(set)
+    refs=[]
+    missing=False
+    for r in rows("""select c.*,d.id workbook,d.title,
+            exists(select from version n where n.project_id=c.project_id and n.prior=c.file) newer
+            from calculation c left join version v on (v.project_id,v.id)=(c.project_id,c.file)
+            left join document d on (d.project_id,d.id)=(v.project_id,v.doc)
+            order by c.file,c.id"""):
+        if r['claim_line'] not in line_ids:continue
+        book=r['workbook']
+        if book is None:
+            missing=True
+            continue
+        expected.add(book)
+        if not r['newer']:
+            active[book].add(r['file'])
+            refs.append(r)
+    return refs,missing or any(len(active[b])!=1 for b in expected)
+
 def read_sources(content,lines,books):
     if len({l['file'] for l in lines})!=1:abort(409,'请选择唯一说明书版本')
     k=lines[0]['file']
@@ -67,10 +143,9 @@ def read_sources(content,lines,books):
 
 def evaluate(rows,content,project=None):
     lines=rows("""select l.id,l.seq,l.label,l.origin,l.amount,l.principal,l.interest,l.fee,l.fee_raw,l.row1,l.row2,
-        s.file,s.declared,s.id sheet_id from line l join sheet s on l.sheet_id=s.id order by l.seq""")
+        s.file,s.declared,s.id sheet_id from line l join sheet s on l.sheet_id=s.id where l.origin<>'原件复核' order by l.seq""")
     if not lines:abort(409,'没有申报明细')
-    refs=rows("""select c.*,d.title,exists(select from version where prior=c.file) newer from calculation c join version v on v.id=c.file join document d on d.id=v.doc order by c.file,c.id""")
-    refs=[r for r in refs if not r['newer']]
+    refs,missing_book=current_workbooks(rows,{l['id'] for l in lines})
     doc,word,sheets=read_sources(content,lines,{r['file'] for r in refs})
     if len(word)!=len(lines):abort(409,'说明书与明细笔数不符')
     evidence=defaultdict(list)
@@ -106,8 +181,10 @@ def evaluate(rows,content,project=None):
     for l in lines:
         i=l['seq'];w=word[i];k=l['id']
         start_doc,end_doc=[dt.date(*map(int,d.split('.'))) for d in w['period'].split('-')]
+        bases={c['base'] for c in refs if c['claim_line']==k}
+        base=next(iter(bases)) if len(bases)==1 else 365
         l.update(period=w['period'],word_rate=w['rate'],word_days=(end_doc-start_doc).days,
-                 alternative=calc(l['principal'],w['rate'],start_doc,end_doc,365))
+                 alternative=calc(l['principal'],w['rate'],start_doc,end_doc,base))
         l['alternative_gap']=l['alternative']-l['interest']
         checks=l['checks']=[]
         flags=l['flags']=[]
@@ -120,8 +197,10 @@ def evaluate(rows,content,project=None):
         for c in refs:
             if c['claim_line']!=k:continue
             relevant.add(c['id'])
-            if c['newer']:flags.append('底稿有新版')
             n=int(re.search(r'(?:^|!)A(\d+)',c['cell'])[1])
+            try:
+                if sheet_basis(sheets[c['file']],n)!=c['base']:flags.append('入库参数差异')
+            except ValueError:flags.append('入库参数差异')
             values=[x.value for x in sheets[c['file']][n]]
             seq,label,principal,_,rate,start,maturity,end,days,raw=values[:10]
             start,end=start.date(),end.date()
@@ -136,8 +215,9 @@ def evaluate(rows,content,project=None):
             checks.append(dict(file=c['file'],title=c['title'],cell=c['cell'],seq=seq,principal=principal,
                 rate=rate,start=str(start),end=str(end),maturity=str(maturity.date()),days=(end-start).days,base=c['base'],
                 cached=cents(raw),interest=interest,delta=interest-l['interest']))
-        if len(checks)!=2:flags.append('底稿数量异常')
-        same=len(checks)==2 and len({(x['interest'],x['days'],x['rate'],x['principal'],x['start'],x['end']) for x in checks})==1
+        if missing_book:flags.append('底稿版本待核')
+        if missing_book or not checks or len(checks)!=len(sheets):flags.append('底稿数量异常')
+        same=not missing_book and consistent_calculations(checks,sheets)
         l['recalc']=checks[0]['interest'] if same else None
         if not same:flags.append('底稿不一致')
         if same and l['recalc']!=l['interest']:flags.append('分项利息差异')
@@ -146,7 +226,7 @@ def evaluate(rows,content,project=None):
         if l['line_gap']:flags.append('分项合计差异')
         l['fee_check']='原文横线' if l['fee'] is None else '待核诉讼费凭证'
         if w['feeRaw']!=l['fee_raw']:flags.append('费用原文格式差异')
-        l['basis']='底稿相符' if checks and all(x['principal']==l['principal'] for x in checks) else '本金待核'
+        l['basis']='底稿相符' if same and all(x['principal']==l['principal'] for x in checks) else '本金待核'
         for lot in l['lots']:
             for obj in ('lot','payment','position'):
                 relevant.add(lot[obj])
@@ -196,7 +276,7 @@ def install_claims(app,one,rows,guard,field,audit,content):
     @app.get('/api/checks')
     def checks():
         from trace_data import trace_index
-        if not one('select 1 from zr.line limit 1'):
+        if not one("select 1 from zr.line where origin<>'原件复核' limit 1"):
             return dict(lines=[],issues=[],totals={})
         data=compute()
         supported=trace_index(rows)
@@ -293,7 +373,7 @@ def install_claims(app,one,rows,guard,field,audit,content):
         guard('admin','operator','lawyer')
         return dict(items=rows("select id,actor,digest,to_char(created,'YYYY-MM-DD HH24:MI:SS') at from desk.package order by created desc"))
     def send(body):
-        return send_file(io.BytesIO(body),as_attachment=True,download_name='中融申报核对材料-内部草稿.zip',mimetype='application/zip')
+        return send_file(io.BytesIO(body),as_attachment=True,download_name='申报核对材料-内部草稿.zip',mimetype='application/zip')
     @app.post('/api/packages')
     def generate():
         guard('admin','operator','lawyer')
@@ -316,7 +396,7 @@ def install_claims(app,one,rows,guard,field,audit,content):
             meta,f=content(choice['id'])
             ext=choice['filename'].lower().split('.')[-1]
             with f:raw=f.read()
-            try:extra=export(raw,ext,data['lines'])
+            try:extra=export(raw,ext,[template_row(l) for l in data['lines']])
             except ValueError as exc:abort(409,str(exc))
             except Exception:abort(409,'无法读取模板，请检查表格格式')
             out=io.BytesIO(body)

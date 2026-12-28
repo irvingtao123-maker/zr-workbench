@@ -53,16 +53,23 @@ def routes(c):
  for (name,) in c.execute("select plan from desk.asset_path"):links.setdefault(name,[])
  return links
 
-def build(c,more=()):
- links=routes(c)
+def build(c,more=(),products=None,archive=True):
+ links=routes(c) if archive else {}
+ snapshots={}
+ if products is not None:
+    selected=set(products)
+    links={k:[(p,src) for p,src in v if p in selected] for k,v in links.items()}
+    links={k:v for k,v in links.items() if v}
  for s,t,src in more:
     if re.fullmatch('[一-龥]{2,8}\\d{1,4}号',t):links.setdefault(t,[]).append((s,src))
- for (s,) in c.execute("select distinct product from desk.research_run"):links.setdefault(s,[]).append((s,'本案产品名称'))
- if not links:return
+ if products is None:products=[s for (s,) in c.execute("select distinct product from desk.research_run")]
+ for s in products:links.setdefault(s,[]).append((s,'本案产品名称'))
+ if not links:return snapshots
  from liquidation8 import forecast
  from collections import defaultdict
  totals=defaultdict(dict)
- for x in forecast():totals[x['plan']].setdefault((x['sha'],x['amount']),x)
+ if archive and (CACHE/'liquidation-seeds.json').is_file():
+    for x in forecast():totals[x['plan']].setdefault((x['sha'],x['amount']),x)
  results=walk(links)
  with c.transaction():
     for name,d in results.items():
@@ -91,15 +98,16 @@ def build(c,more=()):
         c.execute("""insert into desk.asset_path values(%s,%s,now()) on conflict(plan)
          do update set payload=excluded.payload,checked=now()""",(name,Jsonb(d)))
         for p,src in links[name]:
+            snapshots.setdefault(p,{})[name]=d
             c.execute("insert into desk.asset_link values(%s,%s,%s) on conflict do nothing",(p,name,src))
- print('plans',len(results),flush=True)
+ return snapshots
 
-def sweep(c):
+def sweep(c,current=()):
  from regional8 import lookup
  from public_cn import _metadata,_document
  links=routes(c)
  urls=[]
- for (result,) in c.execute('select distinct on(product) result from desk.research_run where result is not null order by product,id desc'):
+ for result in [*current,*(r[0] for r in c.execute('select distinct on(product) result from desk.research_run where result is not null order by product,id desc'))]:
     urls.extend(t['url'] for t in result['web']['sources'])
     urls.extend(t['url'] for t in result.get('official',{}).get('items',[]) if not t.get('history') and '报告' in t['title'])
  collect(c,urls,12)

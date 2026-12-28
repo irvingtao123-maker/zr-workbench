@@ -408,6 +408,12 @@ class Handler(BaseHTTPRequestHandler):
         with closing(sqlite3.connect(DATABASE, timeout=20)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
+            # Full-case readers may read only this project's managed files.
+            principal = business._user(db, user["id"])
+            if principal and principal["role"] == "case_reader" and (
+                    self.command != "GET" or operation not in {"session","projects","managed-files",
+                                                               "managed-source","managed-page","managed-preview"}):
+                raise ApiError(403, "全卷只读账号不能办理业务")
             if operation in managed_space.ROUTES:
                 pid = parse_qs(url.query, keep_blank_values=True).get("projectId", [""])[0]
                 self._case_output, self._case_projects = case_redact.response_scope(db,user,operation,pid)

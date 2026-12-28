@@ -6,6 +6,7 @@ from urllib.parse import urlsplit, parse_qs
 
 from flask import Flask, g
 import cloud_oidc as oc
+from project_access import personal_root
 
 
 class LogoutTests(unittest.TestCase):
@@ -32,6 +33,38 @@ class LogoutTests(unittest.TestCase):
     def tearDown(self):
         for pool in self.pools:
             pool.clear()
+
+    def test_personal_drive_must_match_current_browser_and_directory(self):
+        key='b'*43
+        expiry=time.monotonic()+60
+        oc.BROWSERS[key]=(expiry,)
+        oc.ACTIVE['one']=(expiry,'u','personal-access','id-token',key)
+        listing={'value':[{'driveType':'project','id':'test$name','root':{'id':'test$name'}}]}
+        root='test$name!dir'
+        with self.app.test_request_context(headers={'Cookie':f'{oc.SSO_BROWSER}={key}'}),patch.object(oc,'cloud') as read:
+            g.digest='one'
+            for invalid in (None,'test/foreign','..','test$name!dir?x','test$name!dir\n'):
+                self.assertIsNone(personal_root(invalid))
+            read.assert_not_called()
+            read.return_value=listing
+            self.assertIsNone(personal_root('other!dir'))
+            self.assertEqual(personal_root('test$name'),'test$name')
+            for item in ({'id':root},{'id':'other','folder':{}},{'id':root,'folder':{},'deleted':{}}):
+                read.side_effect=[listing,item]
+                self.assertIsNone(personal_root(root))
+            read.side_effect=[listing,{'id':root,'folder':{}}]
+            self.assertEqual(personal_root(root),root)
+            read.assert_called_with('/graph/v1.0/drives/test%24name/items/test%24name%21dir',access='personal-access')
+            read.side_effect=TimeoutError()
+            self.assertIsNone(personal_root(root))
+            def revoke(*args,**kw):
+                oc.invalidate_browser(key)
+                return listing
+            read.side_effect=revoke
+            self.assertIsNone(personal_root('test$name'))
+            read.reset_mock()
+            self.assertIsNone(personal_root(root))
+            read.assert_not_called()
 
     def test_explicit_logout_only_own_browser(self):
         web = self.app.test_client()

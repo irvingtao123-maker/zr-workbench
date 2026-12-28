@@ -4,7 +4,7 @@ from decimal import Decimal as D
 import openpyxl
 from psycopg import sql
 from psycopg.rows import dict_row
-from claims import statement, ledger_sheet, product_key, cents, calc, docx_xml
+from claims import statement, ledger_sheet, product_key, cents, calc, docx_xml, sheet_basis
 from trace_scope import cover_scope, scope_quote
 import case_store
 
@@ -25,6 +25,16 @@ def scan(text):
         amounts=set(re.findall(r'(?<![\d,.])((?:\d{1,3}(?:,\d{3})+|\d{5,})\.\d{2})(?!\d)',text))
         if date and len(amounts)==1:
             return ('付款',text[:500],datetime.date.fromisoformat(date[1]),D(amounts.pop().replace(',','')),None)
+
+def refresh_title(c,pid,key,previous,title):
+    """Only a pending, never edited, auto-generated reconciliation task."""
+    ident=uuid.uuid5(pid,'task:p7:'+key)
+    c.execute("""update zr.task t set title=%s where t.project_id=%s and t.id=%s
+        and t.step='filing-reconcile' and t.status='待办理' and t.title=%s
+        and exists(select from zr.object o where (o.project_id,o.id)=(t.project_id,t.id)
+            and o.rev=1 and o.kind='task' and o.source_key=%s and o.archived_at is null)""",
+        (title,pid,ident,previous,'p7:'+key))
+    return c.rowcount==1
 
 def run(conn,visible=None):
     local=bool(re.fullmatch("zr_project_[a-f0-9]{12}",conn.info.dbname))
@@ -58,6 +68,10 @@ def run(conn,visible=None):
         def task(key,title,f,loc):
             t=add('task',key,step='filing-reconcile',title=title,owner=project['lead'],status='待办理')
             cite(t,f,loc,'待核来源')
+        # Don't deserialize an entire case under the claims lock when originals
+        # already own the ledger. Their workers track extraction independently.
+        if c.execute("select 1 from desk.origin_claim_draft where project_id=%s limit 1",(pid,)).fetchone():
+            return {'originals':True}
         files=c.execute("""select v.id,v.sha256,v.size_bytes,l.filename,e.fragments
           from zr.version v join zr.location l on l.file=v.id
           left join lateral(select fragments from desk.extraction where file=v.id order by created desc limit 1)e on true
@@ -95,9 +109,8 @@ def run(conn,visible=None):
             return dict(stats,statements=len(docs),books=len(books))
         src,(doc,words)=docs[0]
         previous=c.execute('select file from zr.sheet').fetchall()
-        if not words or len(books)!=2:
-            if len(books)>2:task(src['id'],'存在多份底稿，请核对适用版本',src,'正文')
-            return {'incomplete':True}
+        if not words:return {'incomplete':True}
+        books=list({f['id']:(f,s) for f,s in books}.values())
         if previous and previous!=[{'file':src['id']}]:
             task(src['id'],'申报说明书发生变更，核对后再采用',src,'正文')
             return {'revision':True}
@@ -134,12 +147,15 @@ def run(conn,visible=None):
                     issues.append('底稿产品或本金差异');continue
                 if not all(isinstance(v,datetime.datetime) for v in (start,end,cut)) or cut<start or not all(isinstance(v,(int,float,D)) for v in (rate,raw)):
                     issues.append('底稿参数缺失或格式异常');continue
-                rate=D(str(rate));value=calc(principal,rate,start,cut,365)
+                try:base=sheet_basis(s,j)
+                except ValueError:
+                    issues.append('计息年基数待核');continue
+                rate=D(str(rate));value=calc(principal,rate,start,cut,base)
                 if (cut-start).days!=days:issues.append('计息天数异常');continue
-                recalcs.append(value)
+                recalcs.append((value,base,rate,start,cut,end))
                 add('calculation',key+str(f['id']),claim_line=line,file=f['id'],cell=f'{s.title}!A{j}:J{j}',
-                    start=start.date(),maturity=end.date(),cutoff=cut.date(),days=days,rate=rate,base=365,
-                    formula='参考本金×年率×天数/365',rounding='逐笔四舍五入至分',raw=D(str(raw)),rounded=value,
+                    start=start.date(),maturity=end.date(),cutoff=cut.date(),days=days,rate=rate,base=base,
+                    formula=f'参考本金×年率×天数/{base}',rounding='逐笔四舍五入至分',raw=D(str(raw)),rounded=value,
                     source_seq=seq,match_state='参考' if seq else '候选待核')
                 if not seq:
                     issues.append('底稿缺序号')
@@ -202,7 +218,7 @@ def run(conn,visible=None):
             prev=c.execute('select title,status from zr.task where id=%s',(uuid.uuid5(pid,'task:p7:'+key),)).fetchone()
             if prev['title']!=title:
                 if prev['status']=='待办理':
-                    c.execute("update zr.task set title=%s where id=%s and title=%s and status='待办理' and exists(select from zr.object where id=%s and rev=1)",(title,uuid.uuid5(pid,'task:p7:'+key),prev['title'],uuid.uuid5(pid,'task:p7:'+key)))
+                    refresh_title(c,pid,key,prev['title'],title)
                 else:
                     task(key+hashlib.sha256(title.encode()).hexdigest(),title,src,loc)
         return dict(stats,rows=len(words))

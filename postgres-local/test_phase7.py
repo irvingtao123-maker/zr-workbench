@@ -17,6 +17,19 @@ class Pilot(unittest.TestCase):
         with self.assertRaises(ValueError):
             phase7.run(SimpleNamespace(info=SimpleNamespace(dbname='zr_workbench')))
 
+    def test_originals_skip_statement_and_sheet_reads_during_refresh(self):
+        from unittest.mock import MagicMock
+        from uuid import uuid4
+        conn=MagicMock()
+        conn.info.dbname='zr_project_123456abcdef'
+        cursor=conn.cursor.return_value.__enter__.return_value
+        cursor.execute.return_value.fetchall.return_value=[dict(id=uuid4(),status='本地独立项目')]
+        cursor.execute.return_value.fetchone.return_value=(1,)
+        self.assertEqual(phase7.run(conn,{uuid4()}),{'originals':True})
+        queries=[x.args[0] for x in cursor.execute.call_args_list]
+        self.assertIn('from desk.origin_claim_draft',queries[-1])
+        self.assertFalse(any('fragments' in q for q in queries))
+
     def test_rename(self):
         b=openpyxl.Workbook()
         s=b.active
@@ -25,6 +38,20 @@ class Pilot(unittest.TestCase):
         self.assertIs(claims.ledger_sheet(b),s)
         b.copy_worksheet(s)
         with self.assertRaises(ValueError):claims.ledger_sheet(b)
+
+    def test_variable_workbooks(self):
+        row=dict(interest=10,rate=1,days=360,start='a',end='b',maturity='c',principal=10,base=360)
+        for n in (1,2,3):
+            cases=[dict(row,file=i) for i in range(n)]
+            self.assertTrue(claims.consistent_calculations(cases,range(n)))
+            self.assertFalse(claims.consistent_calculations(cases,range(n+1)))
+        cases[2]['base']=365
+        self.assertFalse(claims.consistent_calculations(cases,range(3)))
+        s=openpyxl.Workbook().active
+        s.append(['序号','年基数'])
+        s.append([1,'360天'])
+        self.assertEqual(claims.sheet_basis(s,2),360)
+        with self.assertRaises(ValueError):claims.sheet_basis(s,3)
 
     def test_tables(self):
         doc=Document()

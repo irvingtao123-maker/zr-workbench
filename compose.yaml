@@ -13,12 +13,6 @@ services:
       - cloud-config:/etc/opencloud
       - cloud-data:/var/lib/opencloud
       - ./web-bridge:/var/lib/opencloud/web/assets/apps/workbench-identity:ro
-  workbench:
-    image: zhongrong-workbench:local
-    build:
-      context: .
-      dockerfile: Workbench.Dockerfile
-    restart: unless-stopped
   integration:
     build: ./integration
     restart: unless-stopped
@@ -57,7 +51,7 @@ services:
   portal:
     image: nginx:stable-alpine@sha256:8eb2b5540eae779603cc3db84b3986a15ecb5308b54303146eee9837c137b51a
     restart: unless-stopped
-    depends_on: [cloud, workbench, integration]
+    depends_on: [cloud, integration]
     ports:
       - "127.0.0.1:19200:19200"
       - "127.0.0.1:43127:43127"

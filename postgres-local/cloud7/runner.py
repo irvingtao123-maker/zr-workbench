@@ -3,37 +3,40 @@ import os,sys,uuid,logging,time,json,threading,socketserver,traceback
 import psycopg
 from psycopg.rows import dict_row
 from psycopg import sql
-import origins,desk_refresh,minutes_ai,project_build,upload_tasks,local_project,phase7
+import origins,origin_register,desk_refresh,minutes_ai,project_build,upload_tasks,local_project,phase7
 from deployment import PROJECT
 main=os.environ['PGDATABASE']
-assert main in ('zr_parity7','zr_workbench')
+if main not in ('zr_parity7','zr_workbench'):raise ValueError('工作台主库不匹配')
 def connect(name):
  return psycopg.connect(dbname=name)
 def prepare(c):
+ import project_access
+ project_access.prepare(c)
  origins.prepare(c)
+ import investigation
+ investigation.prepare(c)
  desk_refresh.prepare(c)
  c.execute("""create table if not exists desk.project_catalog(id text primary key,owner text not null,cloud boolean not null,title text unique not null,ready bool default false,created timestamptz default now());
- grant select on desk.project_catalog to zr_web;
- insert into desk.minute_jobs(file) select file from desk.delivery on conflict do nothing""")
+ grant select on desk.project_catalog to zr_web""")
 def refresh(name):
  with connect(name) as c:
-    pid,status=c.execute('select id,status from zr.project').fetchone()
-    assert str(pid)==str(PROJECT)
-    if name!=main:assert status=='本地独立项目'
+    [(pid,status)]=c.execute('select id,status from zr.project').fetchall()
+    if str(pid)!=str(PROJECT) or (name!=main and status!='本地独立项目'):
+        raise ValueError('工作台项目范围不匹配')
     c.execute("select pg_advisory_xact_lock(hashtextextended(%s,0))",('claims'+str(pid),))
-    visible=[r[0] for r in c.execute("""select v.id from zr.version v where not exists(select from zr.version n where n.prior=v.id)
-      and (v.legacy_id is not null or not exists(select from desk.delivery y where y.file=v.id)
-        or exists(select from desk.delivery y where y.file=v.id and not exists(select from desk.removal z where (z.project_id,z.path)=(y.project_id,y.path) and z.desired<>'恢复')))""")]
-    if not visible:return
+    # Reuse the web/extraction visibility policy, including deleted archive members
+    # and files still reachable through another source. The builder owns the project lock.
+    with psycopg.connect(dbname=name,user='zr_extract') as reader:
+        reader.read_only=True
+        visible=[r[0] for r in reader.execute("""select v.id from zr.version v where v.project_id=%s
+            and not exists(select from zr.version n where n.prior=v.id)""",(pid,))]
     book=origins.sync(c,pid,visible)
-    print('ledger',len(book['rows']),book['total'],sum(bool(x.get('shares')) for x in book['rows']),sum(bool(x.get('payment')) for x in book['rows']),flush=True)
+    origin_register.sync(c,pid,book)
     desk_refresh.sync(c,pid,visible)
-    if name!=main:
-        project_build.progress(c,pid,'s2','已收到案卷，自动开始资料建档。')
+    project_build.reconcile(c,pid,visible,book)
+    if name!=main and visible:
         phase7.run(c,set(visible))
         project_build.dispatch(c,pid)
-    if any(x.get('shares') for x in book['rows']):
-        project_build.progress(c,pid,'s3','已关联份额凭证，进入逐笔核对。尚未确认递交。')
  upload_tasks.sync(name,'1970-01-01')
 def new(title,login,cloud):
  with connect(main) as c:
@@ -61,7 +64,17 @@ def create_server():
  os.chmod(path,0o600)
  server.serve_forever()
 def projects():
- with connect(main) as c:return [main]+[r[0] for r in c.execute("select id from desk.project_catalog where ready")]
+ with connect(main) as c:
+    c.execute('set transaction isolation level repeatable read read only')
+    children=[r[0] for r in c.execute("select id from desk.project_catalog where ready order by id")]
+ if (children and main=='zr_parity7') or len(set(children))!=len(children):
+    raise ValueError('项目目录异常或验收库引用了其他项目')
+ for name in children:local_project.check(name)
+ return [main]+children
+def refresh_all():
+ # Each call is atomic per project. A failure stops the release before smoke
+ # checks; retry replays completed projections safely and skips unused slots.
+ for name in projects():refresh(name)
 def minutes():
  while True:
     try:
@@ -70,10 +83,25 @@ def minutes():
             except Exception as exc:print('project minutes',type(exc).__name__,flush=True)
     except Exception as e:print('minutes',type(e).__name__,flush=True)
     time.sleep(6)
+def project_research():
+ # Independent databases have no public-network credentials. Query the read-only public cache.
+ import investigation
+ while True:
+    try:
+        for db in projects():
+            if db==main:continue
+            try:
+                local_project.check(db)
+                investigation.tick(db,cache_only=True)
+            except Exception as exc:logging.warning('independent research %s',type(exc).__name__)
+    except Exception as exc:logging.warning('research registry %s',type(exc).__name__)
+    time.sleep(20)
+
 def watch():
  import center_worker
  threading.Thread(target=create_server,daemon=True).start()
  threading.Thread(target=minutes,daemon=True).start()
+ threading.Thread(target=project_research,daemon=True).start()
  seen={}
  while True:
     for db in projects():
@@ -87,10 +115,16 @@ def watch():
                   union all select file::text,sha::text||engine from desk.extraction
                   union all select path,desired from desk.removal
                   union all select file::text,path from desk.delivery
-                  union all select file::text,facts::text from desk.minutes_ai
+                  union all select file::text,day::text||facts::text from desk.minutes_ai
+                  union all select 'hidden:'||file::text,'' from desk.inactive_sources() as x(file)
+                  union all select 'source:'||file::text,channel||actor from desk.minute_sources()
+                  union all select 'step:'||subject::text,rev::text||decision from desk.case_step
+                  union all select 'action:'||id::text,coalesce(parent::text,'')||file::text from desk.case_action
+                  union all select 'operator:'||login,level from desk.account where enabled and level='operator'
+                  union all select 'approval:'||number,rev::text||state from desk.origin_review
                   union all select id::text,amount::text from zr.line
                 ) t""").fetchone()[0]
-            if n!=seen.get(db):refresh(db);seen[db]=n
+            if db not in seen or n!=seen[db]:refresh(db);seen[db]=n
         except Exception as e:print('refresh',type(e).__name__,traceback.extract_tb(e.__traceback__)[-1].lineno,flush=True)
     time.sleep(4)
 if __name__=='__main__':
@@ -99,5 +133,5 @@ if __name__=='__main__':
         prepare(c)
         c.execute('create table if not exists desk.project_pool(id text primary key,used boolean default false)')
     refresh(main)
- elif sys.argv[1]=='once':refresh(main)
+ elif sys.argv[1]=='once':refresh_all()
  elif sys.argv[1]=='watch':watch()

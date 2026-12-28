@@ -1,11 +1,24 @@
 function taskOwner(t){
- return t.assignee?displayTerm(t.assignee)+(t.available?'':'（需改派）'):'未分派';
+ return t.assignee?(displayTerm(t.assignee)+(t.assignee===user?.login?'（我）':''))+(t.available?'':'（需改派）'):'未分派';
 }
 const activeTask=t=>!['已完成','预置待核'].includes(t.status);
-const mayHandle=t=>canEdit()&&(!t.assignee||t.assignee===user.login||user.level==='admin');
+const openFollow=t=>t.status!=='已完成';
+function followStatus(t){
+ if(t.status==='已完成')return '已完成';
+ if(t.status==='预置待核')return '待核实';
+ return ({等待:'等待反馈',冲突:'反馈冲突，需核实',行动:'待办理'})[t.feedbackState]||t.status;
+}
+function followEvidence(t){
+ if(!canReadFile()||!t.feedback?.length)return '';
+ const refs=[...new Map((t.feedbackFiles||[]).map(f=>[f.file,f])).values()];
+ return '<div class="msNote">'+esc(t.feedback.join(' · '))+'</div>'+
+   (refs.length?'<div class="taskSources">'+button('最新依据','history','link',refs[0].file)+
+   (refs.length>1?'<details class="followRefs"><summary>其他依据 · '+(refs.length-1)+' 份</summary>'+followFiles(refs.slice(1))+'</details>':'')+'</div>':'');
+}
+const mayHandle=t=>canEdit()&&(!t.assignee||t.assignee===user.login||user.teamWork===true||user.level==='admin');
 function taskRow(t,today,n){
  const work=activeTask(t), late=work&&t.due&&t.due<today, now=work&&t.due===today;
- const source=canReadFile()?(t.merged||[]).map(x=>button(esc(x.title),'history','link',x.file)).join('')+(t.seq?button('第 '+t.seq+' 笔','openClaim','link',t.seq):'')+
+ const source=canReadFile()?(t.merged||[]).map(x=>button(x.title,'history','link',x.file)).join('')+(t.seq?button('第 '+t.seq+' 笔','openClaim','link',t.seq):'')+
    (t.originals||[]).filter(f=>f.file!==t.file).map(f=>button('原始引证 · 第 '+f.edition+' 版'+(f.superseded?' · 已换版':''),'history','link',f.file)).join('')+
    (t.file?button(t.superseded?'依据已换版':'依据 · 第 '+t.edition+' 版','history',t.superseded?'link warn':'link',t.file):'')+
    (t.origin?button('回查来源','bizOrigin','link',t.id):''):'';
@@ -80,7 +93,7 @@ async function logFollow(h,scope){
 function followRows(h){
  const records=[],tasks=new Map(h.items.map(t=>[t.id,t]));
  const add=(date,node,label,content,extra={})=>records.push({date:date||'',node,label,content,...extra});
- const jump=t=>button(t.title,'bizTask','link',t.id)+' · '+esc(t.status);
+ const jump=t=>button(t.title,'bizTask','link',t.id)+' · '+esc(followStatus(t));
  for(const e of h.events){
    add(e.reported||e.day,e.node,e.kind+'记录',esc(e.title)+'<small>'+esc([e.day&&'事项日 '+e.day,e.note,e.source].filter(Boolean).join(' · '))+'</small>'+
       (e.tasks||[]).map(t=>'<div>关联任务　'+jump(t)+'</div>').join(''));
@@ -88,8 +101,10 @@ function followRows(h){
  for(const n of h.milestones){
    for(const e of n.updates){
      const sub=n.steps.find(s=>s.id===e.step);
-     add(e.day,n.id,e.kind+'记录','<b>'+esc(e.title)+'</b><small>'+esc([sub?.title,e.source,displayTerm(e.actor)].filter(Boolean).join(' · '))+'</small>'+
-       (e.note?'<div class="msNote">'+esc(e.note)+'</div>':'')+followFiles(e.files),{entry:e.id,logged:e.logged});
+     const then=e.conflict?'当日反馈冲突':({行动:'当时待办理',等待:'当时等待反馈',办结:'材料记载已办结',冲突:'当日反馈冲突'})[e.disposition];
+     add(e.day,n.id,e.material||e.kind+'记录','<b>'+esc(e.title)+'</b><small>'+esc([sub?.title,then,e.source,displayTerm(e.actor)].filter(Boolean).join(' · '))+'</small>'+
+       (e.note?'<div class="msNote">'+esc(e.note)+'</div>':'')+followFiles(e.files)+
+       (tasks.has(e.task)?'<div>关联任务（当前）　'+jump(tasks.get(e.task))+'</div>':''),{entry:e.id,logged:e.logged});
    }
    for(const r of n.records||[]){
      add(r.day,n.id,r.kind,button(r.title,'openSchedule','link',r.id)+' · '+esc(r.state)+(r.unconfirmed_day?' · 递交日期待核':''));
@@ -99,35 +114,62 @@ function followRows(h){
  }
  for(const x of h.changes){
    const t=tasks.get(x.task);
-   if(t)add(x.at.slice(0,10),t.node,'任务'+x.status,button(t.title,'bizChanges','link',t.id)+
+   if(t&&canReadFile())add(x.at.slice(0,10),t.node,'任务'+x.status,button(t.title,'bizChanges','link',t.id)+
      '<small>'+esc(x.at.slice(11)+' · '+displayTerm(x.actor))+'</small>'+esc(x.outcome||''));
  }
- for(const p of h.registrations)add(p.at.slice(0,10),'','进度登记','<b>'+esc(filingStages[p.stage])+'</b> · '+esc(displayTerm(p.actor))+'<div>'+esc(p.note)+'</div>',{phase:p.phase});
+ for(const p of progressRegistrations(h.registrations))add(p.at.slice(0,10),'','进度登记','<b>'+esc(filingStages[p.stage])+'</b> · '+esc(displayTerm(p.actor))+'<div>'+esc(p.note)+'</div>',{phase:p.phase});
  for(const t of h.items)if(t.due&&t.status!=='预置待核')add(t.due,t.node,t.status==='已完成'?'原任务期限':'任务期限',jump(t),{planned:true,done:t.status==='已完成'});
  return records;
 }
 function renderTasks(h){
  const scope=filters.get('tasks')||{},node=h.milestones.find(n=>n.id===scope.node);
- const active=h.items.filter(activeTask).filter(t=>(!node||node.id===t.node)&&
+ const active=h.items.filter(openFollow).filter(t=>(!node||node.id===t.node)&&
    (scope.range==='我的待办'?t.assignee===user.login:scope.range==='待分派'?!t.assignee||!t.available:scope.range==='已过期'?t.due&&t.due<h.today:true));
  const log=followRows(h).filter(r=>!r.planned&&(!node||r.node===node.id)).sort((a,b)=>b.date.localeCompare(a.date));
  const names=new Map(h.milestones.map(n=>[n.id,n.name]));
- const section=(title,action,body,id)=>'<section class="card taskList" id="'+id+'"><div class="row"><h2>'+title+'</h2>'+action+'</div>'+body+'</section>';
- const pending=active.sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')).map(t=>
-   '<article class="followItem"><div><strong>'+esc(t.due||'未定期限')+'</strong><small>'+esc(taskOwner(t))+'</small></div><div><b>'+esc(t.title)+'</b><small>'+esc([names.get(t.node),t.status].filter(Boolean).join(' · '))+'</small>'+
-   (t.feedback?'<div class="msNote">'+esc(t.feedback.join(' · '))+'</div>'+followFiles([...new Map(t.feedbackFiles.map(f=>[f.file,f])).values()]):'')+
-   (t.file?button('查看依据','history','link',t.file):'')+(mayHandle(t)?button('办理','edit','link',t.id):'')+button('历史','bizChanges','link',t.id)+'</div></article>').join('');
- const notices=h.schedule.filter(x=>!node||node.records.some(r=>r.id===x.id)).map(x=>'<article class="followItem"><time>'+esc(x.due)+'</time>'+button(x.title,'openSchedule','link',x.id)+'</article>').join('');
- const history=log.map(r=>'<article class="followItem"><div><time>'+esc(r.date)+'</time><small>'+esc(r.label)+'</small></div><div>'+r.content+'</div></article>').join('');
- $('main').innerHTML=pageHead('tasks')+projectPath(h)+
- section('当前待办 · '+active.length,(node||scope.range?button((node?.name||scope.range)+' × 显示全部','followNode','link',''):'')+(canEdit()?button('新增任务','new','primary'):''),'<div class="followFeed">'+(pending+notices||'<p class="empty">暂无待办</p>')+'</div>','currentWork')+
- section('跟进记录',canEdit()?'<button id="logFollow" class="primary">登记进展</button>':'','<div class="followFeed">'+(history||'<p class="empty">暂无记录</p>')+'</div>','followHistory');
+ const section=(title,action,body,id)=>'<section class="card taskList" id="'+id+'"><div class="row">'+
+   (id==='currentWork'?'<div class="workTabs" role="group" aria-label="待办筛选">'+title+'</div>':'<h2>'+title+'</h2>')+
+   (action?'<div class="workActions">'+action+'</div>':'')+'</div>'+body+'</section>';
+ const pending=active.sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')||
+   Number(b.feedbackState==='冲突')-Number(a.feedbackState==='冲突')||Number(activeTask(b))-Number(activeTask(a))).map(t=>
+   '<article class="followItem" data-follow-task="'+esc(t.id)+'"><div><strong>'+esc(t.due||'未定期限')+'</strong>'+(canReadFile()?'<small>'+esc(taskOwner(t))+'</small>':'')+'</div><div><b>'+esc(t.title)+'</b><small>'+esc([names.get(t.node),followStatus(t)].filter(Boolean).join(' · '))+'</small>'+
+   followEvidence(t)+
+   (canReadFile()&&t.file?button('查看依据','history','link',t.file):'')+(mayHandle(t)?button(t.status==='预置待核'?'核实并办理':'办理','edit','link',t.id):'')+
+   (canReadFile()?button('历史','bizChanges','link',t.id):'')+'</div></article>').join('');
+ const dates=h.schedule.filter(x=>!node||node.records?.some(r=>r.id===x.id));
+ const preset=active.filter(t=>t.status==='预置待核');
+ const notices=dates.map(x=>'<article class="followItem"><time>'+esc(x.due)+'</time>'+button(x.title,'openSchedule','link',x.id)+'</article>').join('');
+ const unverified=preset.map(t=>'<article class="followItem"><span>待核实</span>'+button(t.title,'bizTask','link',t.id)+'</article>').join('');
+ const feeds=[['当前待办',active.length,pending,'暂无待办'],['项目期限',dates.length,notices,'暂无项目期限'],['其中待核实',preset.length,unverified,'暂无待核实事项']];
+ const tabs=feeds.map(([name,count],i)=>'<button type="button" data-work-list="'+i+'" aria-pressed="'+(i===0)+'">'+name+' · '+count+'</button>').join('');
+ const intake=h.milestones.flatMap(n=>n.intake||[]);
+ const notes=!node&&intake.length?'<details class="taskRefs"><summary>资料处理情况 · '+intake.length+' 份</summary>'+
+   intake.map(r=>'<article>'+button(r.title+' · 第 '+r.edition+' 版','history','link',r.file)+'<small>'+esc(r.reason)+'</small>'+
+     (r.retry&&canEdit()?button('重试分析','retryMinutes','link',r.file):'')+'</article>').join('')+'</details>':'';
+ const history=log.map(r=>'<article class="followItem"'+(r.entry?' data-follow-entry="'+esc(r.entry)+'"':'')+'><div><time>'+esc(r.date)+'</time><small>'+esc(r.label)+'</small></div><div>'+r.content+'</div></article>').join('');
+ $('main').innerHTML=pageHead('tasks')+'<div class="card homeSheet followPath">'+projectPath(h,true)+'</div>'+
+ section(tabs,(node||scope.range?button((node?.name||scope.range)+' × 显示全部','followNode','link',''):'')+(canEdit()?iconButton('plus','新增任务','new','deskAction'):''),
+   '<div class="followFeed" aria-live="polite">'+(pending||'<p class="empty">暂无待办</p>')+'</div>'+notes,'currentWork')+
+ section('跟进记录',canEdit()?'<button type="button" id="logFollow" class="deskAction">'+uiIcon('notebook-pen')+'登记进展</button>':'',
+   '<div class="followFeed">'+(history||'<p class="empty">暂无记录</p>')+'</div>','followHistory');
  bindProjectPath(h);
+ const switches=$('#currentWork').querySelectorAll('[data-work-list]');
+ switches.forEach(b=>b.onclick=()=>{
+   switches.forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+   const [,,html,empty]=feeds[Number(b.dataset.workList)];
+   $('#currentWork .followFeed').innerHTML=html||'<p class="empty">'+empty+'</p>';
+ });
  if($('#logFollow'))$('#logFollow').onclick=e=>busy(e.currentTarget,()=>logFollow(h,{node:node?.id,phase:node?.phase}));
- if(scope.tab==='log')$('#followHistory').scrollIntoView();
+ if(scope.tab==='log'){
+   const entry=scope.entry&&[...$('#followHistory').querySelectorAll('[data-follow-entry]')].find(el=>el.dataset.followEntry===scope.entry);
+   if(entry){
+     entry.setAttribute('tabindex','-1');entry.focus({preventScroll:true});
+     entry.scrollIntoView({block:'center'});
+   }else $('#followHistory').scrollIntoView();
+ }
 }
 function routedTasks(h,key){
- const pending=h.items.filter(activeTask);
+ const pending=h.items.filter(openFollow);
  if(!pending.length)return;
  const name={trace:'付款异常',checks:'申报异常',review:'待确认事项'}[key];
  const content=pending.map(t=>'<article><b>'+esc(t.title)+'</b> '+(t.merged||[]).map(f=>button(f.title,'history','link',f.file)).join('')+
@@ -135,9 +177,9 @@ function routedTasks(h,key){
  $('.pageHead')?.insertAdjacentHTML('afterend','<details class="taskRefs supplements" data-area="'+key+'"><summary>'+name+' · '+pending.length+' 项</summary>'+content+'</details>');
 }
 async function editWork(t,file,claimSeq,step=null){
- if(!canEdit()||(t&&!mayHandle(t)))throw Error('仅指定经办人或管理员可办理。');
+ if(!canEdit()||(t&&!mayHandle(t)))throw Error('当前账号无权办理该事项。');
  const ticket=generation, linked=!!t?.origin;
- const config=linked&&user.level!=='admin'?null:await api('tasks/options');
+ const config=linked&&user.level!=='admin'&&!user.teamWork?null:await api('tasks/options');
  if(ticket!==generation)return;
  const selected=file||t?.file||'';
  const spec=step||config?.milestones.flatMap(n=>n.steps).find(s=>s.id===t?.step);
@@ -166,7 +208,7 @@ async function editWork(t,file,claimSeq,step=null){
    if(step?.trigger)details='<small>适用条件　'+esc(step.trigger)+'　'+esc(step.evidence)+'</small>'+details;
    if(missing||t?.superseded)details+='<p class="note">依据已换版。当前仍关联原版，核对后可改选新版。办理历史保留原版。</p>';
  }
- const basics=t?'<p><b>'+esc(t.title)+'</b></p>'+
+ const basics=t?'<p><b>'+esc(t.title)+'</b></p>'+followEvidence(t)+
    (t.status==='预置待核'?'<p class="muted">请先核实此事项。保存后按所选状态登记。</p>':'')+
    '<label>状态<select name="status" required>'+(t.status==='预置待核'?'<option value="">核实后请选择状态</option>':'')+['待办理','办理中','已完成'].map(s=>'<option '+(s===t.status?'selected':'')+'>'+s+'</option>').join('')+'</select></label>'+
    '<label>办理结果<textarea rows="3" name="outcome" maxlength="2000">'+esc(t.outcome||'')+'</textarea></label>'+
@@ -193,6 +235,11 @@ async function editWork(t,file,claimSeq,step=null){
  };
  if(t){
    form.dataset.rev=t.rev;
+   if(t.feedbackRevision){
+     const version=document.createElement('input');
+     version.type='hidden';version.name='feedbackRevision';version.value=t.feedbackRevision;
+     form.append(version);
+   }
    form.elements.status.onchange=()=>{form.elements.outcome.required=form.elements.status.value==='已完成';checkFile()};
    form.elements.status.onchange();
  }else checkFile();

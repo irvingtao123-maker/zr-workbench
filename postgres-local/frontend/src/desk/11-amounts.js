@@ -198,7 +198,7 @@ async function centerAction(a,id){
  body+='<h3>'+esc(displayTerm(loc))+' · '+esc(displayTerm(mode))+'</h3>'+snippet(x.before)+'<article>'+esc(offset.slice(Math.max(0,x.offset_start-200),x.offset_start).join(''))+'<mark>'+esc(x.raw)+'</mark>'+esc(offset.slice(end,end+200).join(''))+'</article>'+snippet(x.after)+
  '<p>'+esc(x.purpose||x.kind)+' · 原单位 '+esc(x.unit)+' · 折元 '+esc(x.amount)+'</p><p class="warn">'+esc(displayTerm(x.checks.join(' · ')))+'</p>';
  if(/^(第\d+页|图片)/.test(loc))body=button('打开原页定位','bizLocate','primary',id)+'<div class="sourceRegion"></div>'+body;
- const prev=x.history[0],send=canEdit()&&(!prev||['退回','撤回'].includes(prev.state)),review=user.level==='lawyer'&&prev?.state==='送审',undo=user.level==='lawyer'&&['通过','排除'].includes(prev?.state);
+ const prev=x.history[0],send=canEdit()&&(!prev||['退回','撤回'].includes(prev.state)),review=(user.level==='lawyer'||user.teamWork===true)&&prev?.state==='送审'&&prev.actor!==user.login,undo=(user.level==='lawyer'||user.teamWork===true)&&['通过','排除'].includes(prev?.state);
  if(prev)body+='<h3>办理记录</h3>'+table('at 时间|actor 办理人|state 结果|kind 性质|proposed 送审值|reason 理由',x.history);
  if(send)body+='<input type="hidden" name="state" value="送审">'+input('kind','金额性质','text','required maxlength="40" value="'+esc(x.purpose||x.kind)+'"')+input('proposed','送审金额（元），空值只能退回或排除','text','value="'+esc(x.amount??'')+'"');
  if(review||undo)body+='<label>复核结果<select name="state" required><option value="">请选择</option>'+(undo?'<option>撤回</option>':'<option>退回</option><option>排除</option><option>通过</option>')+'</select></label>';
@@ -255,9 +255,9 @@ async function govAction(a,id){
  if(h.links.length)body+='<h3>已核佐证 · 不计入金额</h3>'+h.links.map((k,i)=>button('佐证 '+(i+1),'govDetail','link',k)).join('');
  body+='<h3>金额出处</h3>'+table('kind 性质|raw 原值|unit 单位|locator 原文位置|title 文件|review_state 原复核|proposed 建议值',h.sources.map(x=>({...x,locator:h.locators[x.id]})),x=>button('定位金额','bizOpen','link',x.id)+button('原件','download','link',x.file));
  if(h.proofs.length)body+='<h3>关联证据</h3>'+table('role 环节|title 文件|edition 版次|locator 位置',h.proofs,p=>(p.role==='银行影像'?button('查看银行金额','bizBank','link',p.file):'')+button('原件','download','link',p.file));
- if(h.pp.length)body+='<h3>影像文字</h3>'+h.pp.map(p=>'<details><summary>'+esc(h.proofs.find(x=>x.file===p.file)?.title)+'</summary>'+p.boxes.filter(b=>/3,?000,?000|2023/.test(b.text)).map(b=>'<p>'+esc(b.text)+' · 框 '+[b.x,b.y,b.w,b.h].join(',')+'</p>').join('')+'</details>').join('');
+ if(h.pp.length)body+='<h3>影像文字</h3>'+h.pp.map(p=>'<details><summary>'+esc(h.proofs.find(x=>x.file===p.file)?.title)+'</summary>'+p.boxes.filter(b=>b.text?.trim()).map(b=>'<p>'+esc(b.text)+' · 框 '+[b.x,b.y,b.w,b.h].join(',')+'</p>').join('')+'</details>').join('');
  if(h.history.length)body+='<h3>核对记录</h3>'+table('at 时间|actor 办理人|state 结果|choice 口径|reason 依据',h.history);
- const send=canEdit()&&Object.keys(h.choices).length>0&&['待核','退回','撤回','需重核'].includes(h.state),judge=user.level==='lawyer'&&h.state==='送审',undo=user.level==='lawyer'&&['通过','排除'].includes(h.state);
+ const send=canEdit()&&Object.keys(h.choices).length>0&&['待核','退回','撤回','需重核'].includes(h.state),judge=(user.level==='lawyer'||user.teamWork===true)&&h.state==='送审'&&h.history[0]?.actor!==user.login,undo=(user.level==='lawyer'||user.teamWork===true)&&['通过','排除'].includes(h.state);
  if(send)body+='<input name="state" type="hidden" value="送审"><label>处理口径<select name="choice" required><option value="">请选择</option>'+Object.keys(h.choices).map(c=>'<option>'+esc(c)+'</option>').join('')+'</select></label>';
  if(judge||undo)body+='<label>律师处理<select name="state" required><option value="">请选择</option>'+(undo?'<option>撤回</option>':'<option>通过</option><option>退回</option><option>排除</option>')+'</select></label>';
  if(send||judge||undo)body+='<label>证据及差异处理理由<textarea required maxlength="1000" name="reason"></textarea></label>';

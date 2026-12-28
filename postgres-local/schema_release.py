@@ -6,6 +6,10 @@ from psycopg.rows import tuple_row
 
 ROOT = Path(__file__).resolve().parent
 MIGRATIONS = ((6001, 'cloud_archive.sql'), (6002, 'filing.sql'), (6003, 'delivery.sql'), (7001, 'lifecycle.sql'), (7002, 'move.sql'))
+# Local team permissions require the provisioned identity directory. Cloud and
+# independent project bootstraps keep their own deployment manifest.
+if not (ROOT/'deployment.py').exists() and (ROOT/'team_write.sql').is_file():
+    MIGRATIONS += ((8001,'team_write.sql'),(8002,'team_visibility.sql'),(8003,'team_reader_scope.sql'),(8004,'team_roles.sql'),(8005,'team_admin.sql'),(8006,'team_labels.sql'),(8007,'team_handlers.sql'),(8008,'team_owner.sql'))
 LEDGER = """
 CREATE TABLE IF NOT EXISTS desk.schema_release (
  version integer PRIMARY KEY,
@@ -72,7 +76,29 @@ def structure(cur):
     last=checksum(prior+repr(sorted(cur.fetchall())))
     cur.execute("select pg_get_functiondef(to_regprocedure('desk.move_work()'))")
     move=cur.fetchone()[0]
-    return checksum(last+move) if move else last
+    base=checksum(last+move) if move else last
+    cur.execute("select pg_get_functiondef(to_regprocedure('hub.can_submit()'))")
+    grant=cur.fetchone()[0]
+    if not grant:return base
+    cur.execute("""select schemaname,tablename,policyname,with_check from pg_policies
+        where (schemaname='zr' and tablename in ('object','version','document','location')
+        and policyname in ('new_object','writer')) or (schemaname='desk' and tablename='note'
+        and policyname='team_append')""")
+    result=checksum(base+grant+repr(sorted(cur.fetchall())))
+    cur.execute("select pg_get_functiondef(to_regprocedure('hub.reader_files()'))")
+    listing=cur.fetchone()[0]
+    result=checksum(result+listing) if listing else result
+    cur.execute("select pg_get_functiondef(to_regprocedure('hub.project_member()'))")
+    member=cur.fetchone()[0]
+    if not member:return result
+    cur.execute("""select pg_get_functiondef(oid) from pg_proc where
+         (pronamespace='desk'::regnamespace and proname in ('check_team_review','retry_intake'))
+         or (pronamespace='hub'::regnamespace and proname in ('handlers','retry'))
+         union all select row_to_json(p)::text from pg_policies p
+         where policyname like 'team_%' or policyname in ('task_rev','new_task','edit_task',
+         'activity_add','source_add','task_node_add','case_material_add','task_plan_write')
+         union all select pg_get_triggerdef(oid)||tgenabled::text from pg_trigger where tgname='independent_vote'""")
+    return checksum(result+member+repr(sorted(cur.fetchall())))
 
 def verify_permissions(cur):
     cur.execute("""select has_table_privilege('zr_web','desk.schema_release','select')
@@ -97,6 +123,7 @@ def verify_permissions(cur):
         raise RuntimeError('归档或版本表授权异常')
 
 def script(name):
+    if not (ROOT/'deployment.py').exists():return (ROOT/name).read_text()
     from deployment import migration
     raw=(ROOT/name).read_text()
     return migration(raw) if name in ('cloud_archive.sql','filing.sql') else raw

@@ -21,6 +21,7 @@ const caseDate=()=>new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shangha
 const caseMeet=k=>k==='会议通知'||k==='改期通知';
 const caseOpen=r=>['通过','待律师复核','已签收','接收'].includes(r.state);
 const casePending=r=>r.state==='待律师复核';
+const caseCredit=k=>['到账核销','处置回款','冲正'].includes(k);
 const caseView=k=>Object.keys(casePages).find(key=>casePages[key][1]?.includes(k))||'log';
 const caseAmount=(raw)=>raw==null?'—':money(raw)+' 元';
 const toCaseCents=v=>{
@@ -147,10 +148,10 @@ function caseFiles(h,key,canStart){
  const show=()=>{
    const term=q.value.trim().toLowerCase();
    const files=term?h.files.filter(f=>f.title.toLowerCase().includes(term)):suggestions;
-   caption.textContent=term?'找到 '+files.length+' 份资料':files.length?'按文件名匹配到 '+files.length+' 份资料':'查找卷内资料';
+   caption.querySelector('span').textContent=term?'找到 '+files.length+' 份资料':files.length?'按文件名匹配到 '+files.length+' 份资料':'查找卷内资料';
    rows.innerHTML=files.length?table('title 卷内资料|edition 版次',expanded?files:files.slice(0,4),f=>
      button('原件','download','link',f.id)+(canEdit()&&canStart?button('用此件登记','bizWithFile','link',f.id):'')):
-     '<p class="muted">'+(term?'未找到匹配文件，请换个关键词。':'暂无匹配文件，可按文件名查找。')+button('查看项目资料','nav','link','files')+'</p>';
+     '<p class="muted">'+(term?'未找到匹配文件，请换个关键词。':'暂无匹配文件，可按文件名查找。')+iconButton('folder-closed','查看项目资料','nav','link','files')+'</p>';
    more.hidden=files.length<=4;
    more.textContent=expanded?'收起':'查看全部 '+files.length+' 份';
    more.setAttribute('aria-expanded',String(expanded));
@@ -160,8 +161,8 @@ function caseFiles(h,key,canStart){
  show();
 }
 function caseFileTools(empty){
- return '<details class="caseCandidates"'+(empty?' open':'')+'><summary id="bizFileCount">卷内资料</summary>'+
-   '<div class="row"><small>请核对原件，文件名仅供查找。</small><input type="search" id="bizFileQuery" aria-label="按文件名查找全部项目资料" placeholder="搜索全部项目资料"></div>'+
+ return '<details class="caseCandidates"'+(empty?' open':'')+'><summary id="bizFileCount"><span>卷内资料</span>'+uiIcon('chevron-down',15)+'</summary>'+
+   '<div class="row"><small>文件名仅供查找，登记前请核对原件。</small><label class="caseFind">'+uiIcon('search')+'<input type="search" id="bizFileQuery" aria-label="按文件名查找全部项目资料" placeholder="搜索全部项目资料"></label></div>'+
    '<div id="bizFiles"></div><button type="button" class="link" id="bizMoreFiles" aria-controls="bizFiles" hidden></button></details>';
 }
 // These links are evidence for examination only. Reviewed amounts come solely from case_action.
@@ -212,7 +213,7 @@ function materialForm(h,id){
 }
 function practiceGuide(key){
  const label={disposal:'处置步骤与标的材料',valuation:'核价步骤与标的材料',procedure:'行动条件与相关跟进',opinion:'依据与待核事项'}[key];
- return '<details class="caseGuide" id="bizGuide"><summary>'+label+'</summary><div></div></details>';
+ return '<details class="caseGuide" id="bizGuide"><summary>'+label+uiIcon('chevron-down',14)+'</summary><div></div></details>';
 }
 function bindPracticeGuide(h,key){
  const guide=$('#bizGuide'),box=guide.querySelector('div');
@@ -278,8 +279,8 @@ function renderPractice(h){
  const target=key==='valuation'?'disposal':key==='filing'?'procedure':'log';
  const targetLabel=key==='valuation'?'查看权属登记':key==='filing'?'查看委托授权':'查看前序依据';
  const newLabel=({disposal:visible.length?'登记处置事项':'登记调查记录',procedure:'登记法律行动',opinion:'写初步判断',valuation:'登记评估'})[key]||'登记事项';
- const actions=canStart?(canEdit()?button(newLabel,'bizNew','primary'):''):
-   (canEdit()||compact?button(targetLabel,'nav','',target):'');
+ const actions=canStart?(canEdit()?iconButton('plus',newLabel,'bizNew','primary deskAction'):''):
+   (canEdit()||compact?iconButton('arrow-up-right',targetLabel,'nav','quietAction',target):'');
  const totals=Object.entries(h.totals).filter(([name])=>key==='log'||(key==='filing'&&name!=='处置回款'));
  const notice=totals.some(([,v])=>v!=null)?'<div class="auditGrid">'+totals.map(([k,v])=>'<section class="card"><small>'+esc(k)+' · 元</small><b>'+esc(v==null?'尚无记录':money(v))+'</b></section>').join('')+'</div>':'';
  const proceeds=key==='disposal'&&h.totals['处置回款']!=null?'<small>全项目已核处置回款 '+esc(caseAmount(h.totals['处置回款']))+'，不计入本户受偿。</small>':'';
@@ -292,12 +293,13 @@ function renderPractice(h){
    (states.length>1?'<select id="bizStatus" aria-label="办理状态"><option value="">全部状态</option>'+states.map(s=>'<option>'+esc(s)+'</option>').join('')+'</select>':''):'';
  const emptyTitle=({disposal:'尚无处置记录',valuation:canStart?'待核对评估报告':'待核实估值标的',procedure:'尚未登记法律行动',opinion:'尚无初步判断'})[key];
  const emptyText=key==='valuation'&&canStart?'从已核实的权属记录选择标的，按报告登记基准日和估值。':caseHints[key][0];
+ const symbol={disposal:'layers',valuation:'chart-no-axes-combined',procedure:'scale',opinion:'notebook-pen'}[key];
  const lead=!compact?'<h2>'+esc(title)+' · '+visible.length+' 项</h2>':visible.length?'<b id="bizCount"></b>':'';
  const sources=compact?(h.files.length?caseFileTools(!visible.length&&!rights.length):''):caseSourceList(h,key,canStart);
- $('main').innerHTML=pageHead(key,actions+(compact?'':button('刷新','nav','',key)))+
+ $('main').innerHTML=pageHead(key,actions+(compact?'':iconButton('refresh','刷新','nav','quietAction',key)))+
    (compact?'':'<p class="muted">'+caseHints[key][0]+'</p>'+notice+caseReminders(schedule))+
    '<section class="card'+(compact?' caseList':'')+'">'+
-   (compact&&!visible.length?'<h2>'+emptyTitle+'</h2><p class="muted">'+emptyText+'</p>':'')+
+   (compact&&!visible.length?'<div class="caseIntro">'+uiIcon(symbol,23)+'<div><h2>'+emptyTitle+'</h2><p>'+emptyText+'</p></div></div>':'')+
    (lead||asset?'<div class="row listTools">'+lead+asset+tools+'</div>':'')+proceeds+
    (compact?practiceGuide(key):'')+'<div id="bizTable"></div>'+sources+'</section>';
  if(compact)caseFiles(h,key,canStart);
@@ -370,11 +372,12 @@ const casePrompts={
 function caseSelect(title,name,choices,required=true){
  return '<label>'+title+'<select name="'+name+'" '+(required?'required':'')+'>'+options(choices)+'</select></label>';
 }
-function caseCreate(h,{kind='',parent='',file=''}={}){
+function caseCreate(h,{kind='',parent='',file='',asset=[],prior=null}={}){
  if(!canEdit())throw Error('当前账号没有登记权限');
  const {book}=h,kinds=kind?[kind]:(casePages[current][1]||Object.keys(h.kinds));
  if(!kinds.every(k=>Object.hasOwn(h.kinds,k)))throw Error('请选择有效的事项类型。');
- modal(kinds.length===1?'登记'+kinds[0]:'登记事项','bizCreate',caseSelect('事项类型','kind',kinds.map(k=>[k,k]))+
+ modal(prior?'补证重报 · '+kind:kinds.length===1?'登记'+kinds[0]:'登记事项','bizCreate',caseSelect('事项类型','kind',kinds.map(k=>[k,k]))+
+    (prior?'<p class="note">保留旧记录和核验意见。请补齐双方名称，核准凭证、金额及前序事项，说明本次修订原因。重新复核通过后才记账。</p>':'')+
     '<div id="depends"></div><div class="caseFields">'+input('title','事项摘要','text','required maxlength="160"')+
     input('ref','唯一编号或银行流水号','text','required maxlength="100"')+'<div id="caseDay"></div><div id="caseDue"></div></div>'+
     '<div id="caseOwner"></div><label>筛选凭证<input id="fileQ" type="search" placeholder="输入文件名"></label>'+
@@ -417,21 +420,39 @@ function caseCreate(h,{kind='',parent='',file=''}={}){
    const disabled=needs.length&&!choices.length;
    controls.ref.setCustomValidity('');
    $('#depends').innerHTML=(disabled?'<p class="note">请先登记并复核以下依据之一。'+esc(needs.join('、'))+'。'+(k==='改期通知'||k==='会议结果'?'已改期或已登记结果的通知不可重复使用。':'')+'</p>':'')+
+    (k==='调查记录'&&h.assetLinks?.length?'<div id="assetBindings"><label>关联依据（选填）<select name="asset_link">'+options(h.assetLinks.map(x=>[x.key,x.caption]))+'</select></label><button type="button" class="link" id="addBinding">再关联一个批次或调查</button></div>':'')+
     (needs.length?caseSelect('前序依据 · '+needs.join(' / '),'parent',choices.map(r=>[r.id,r.kind+' · '+r.ref+' · '+r.title]))+'<div id="caseParent"></div>':'')+
     (h.amounts.includes(k)?input('amount',k==='实际递交'?'实交金额（元），未列明留空':'人民币元，最多两位小数','text',(k==='实际递交'?'':'required ')+'inputmode="decimal"'):'')+
     (k==='确认明细'?caseSelect('申报明细','seq',[]):k==='律师意见'?caseSelect('关联申报笔次（选填）','seq',[],false):'');
    $('#caseDay').innerHTML=input('day',dayLabel,'date','required max="'+caseDate()+'"');
    $('#caseDue').innerHTML=input('due',dueLabel||'截止日（选填）','date',dueLabel?'required':'');
-   const handover=k==='内部移交',people=h.people.filter(r=>!handover||r.login!==user.login);
+   const handover=k==='内部移交',people=h.people.filter(r=>!handover||r.login!==(h.principal||user.login));
    $('#caseOwner').innerHTML=caseSelect(handover?'接手人':dueLabel?'经办人':'经办人（选填）','owner',people.map(r=>[r.login,displayTerm(r.login)]),handover||!!dueLabel)+
      (handover&&!people.length?'<p class="note">尚无其他可接手的项目成员。</p>':'');
    form.querySelector('button[type=submit],button.primary').disabled=!!disabled||(handover&&!people.length);
    const opinion=k==='律师意见';
    $('#caseDetail').innerHTML='<p class="muted">'+prompt+'</p>'+(opinion?
      input('question','需要判断的问题','text','required maxlength="180"')+
-     '<label>事实依据、反证及待核事项<textarea name="analysis" maxlength="600" required rows="3"></textarea></label>':'');
+     '<label>事实依据、反证及待核事项<textarea name="analysis" maxlength="600" required rows="3"></textarea></label>':'')+
+     (['到账核销','处置回款','冲正'].includes(k)?
+       input('payer','凭证付款人','text','required maxlength="120"')+
+       input('payee','凭证收款人','text','required maxlength="120"')+
+       '<p class="muted">请填凭证流水号，定位到单笔交易所在行或页，例如第1行或第2页。冲正须列明原流水号。</p>':
+       '<details><summary>非标准依据</summary><label>例外复核理由（至少十字，仍需核对定位、金额和日期）<textarea name="proof_exception" maxlength="500" minlength="10"></textarea></label></details>');
    $('#caseNote').firstChild.textContent=opinion?'初步判断和适用前提':'办理依据与核验说明';
    controls.note.maxLength=opinion?350:1200;
+   const add=$('#addBinding');
+   if(add){
+     const source=add.previousElementSibling;
+     const append=(value='')=>{
+       const label=source.cloneNode(true);
+       label.querySelector('select').value=value;
+       add.before(label);
+     };
+     add.onclick=()=>append();
+     const chosen=asset.filter(key=>h.assetLinks.some(x=>x.key===key));
+     if(chosen.length){source.querySelector('select').value=chosen[0];chosen.slice(1).forEach(append)}
+   }
    controls.day.onchange=()=>{controls.due.min=controls.day.value};
    if(controls.parent){
      controls.parent.onchange=parentChanged;
@@ -451,12 +472,29 @@ function caseCreate(h,{kind='',parent='',file=''}={}){
  if(kinds.length===1){controls.kind.value=kinds[0];controls.kind.closest('label').hidden=true}
  else if(current==='disposal'&&!book.parents('权属登记').length)controls.kind.value='调查记录';
  kindChanged();
+ if(prior){
+   form.dataset.supersedes=prior.id;
+   form.dataset.priorRev=String(prior.rev);
+   controls.ref.value=prior.ref;
+   controls.ref.readOnly=true;
+   controls.title.value=prior.title;
+   controls.day.value=prior.day;
+   controls.amount.value=prior.amount??'';
+   controls.locator.value=prior.locator;
+   controls.payer.value=prior.proof_payer||'';
+   controls.payee.value=prior.proof_payee||'';
+   controls.note.placeholder='请说明修订原因及本次核验依据';
+ }
  form.addEventListener('input',e=>{
    if(e.target.name==='amount'||e.target.name==='seq'||e.target.name==='ref')e.target.setCustomValidity('');
  });
 }
 function casePayload(h,d,form){
  const k=d.kind,p=h.book.byId.get(d.parent);
+ if(k==='调查记录'){
+   d.asset_links=[...new Set(new FormData(form).getAll('asset_link').filter(Boolean))];
+   delete d.asset_link;
+ }
  const invalid=(name,msg)=>{
    const field=form.elements.namedItem(name);
    field.setCustomValidity(msg);field.reportValidity();
@@ -464,8 +502,13 @@ function casePayload(h,d,form){
  };
  if(k==='确认总额'&&h.book.confirmedTotal)throw Error('已有确认总额，请核对原记录。');
  const ref=d.ref.replace(/\s+/g,'').toUpperCase();
- if(h.items.some(r=>r.ref===ref&&r.kind===k))invalid('ref','该类型的编号已经登记，请核对原记录。');
- if(['到账核销','处置回款'].includes(k)&&h.items.some(r=>r.ref===ref&&caseOpen(r)&&['到账核销','处置回款'].includes(r.kind)))invalid('ref','该流水已经登记，请核对实际收款。');
+ if(form.dataset.supersedes){
+   d.supersedes=form.dataset.supersedes;
+   d.priorRev=Number(form.dataset.priorRev);
+ }else if(h.items.some(r=>r.ref===ref&&r.kind===k)){
+   invalid('ref',caseCredit(k)?'已有该笔流水。请从已撤回或退回的最新记录补证重报。':'该类型的编号已经登记，请核对原记录。');
+ }
+ if(caseCredit(k)&&h.items.some(r=>r.ref===ref&&!['撤回','退回'].includes(r.state)&&caseCredit(r.kind)))invalid('ref','该流水已经登记，请核对实际收款。');
  if(k==='确认明细'&&h.book.next(p).some(x=>caseOpen(x)&&x.kind===k&&x.seq===Number(d.seq)))invalid('seq','本笔已有确认明细，请先核对原记录。');
  if(d.amount){
    const raw=d.amount.trim().replace(/，/g,',');
@@ -489,17 +532,23 @@ function caseShow(h,id){
  if(!r)throw Error('事项已变化，请刷新办理记录。');
  const children=book.next(r),chain=book.chain(r);
  const decisions=[];
- if(user.level==='lawyer'){
-   if(casePending(r)&&r.author!==user.login)decisions.push('通过','退回');
+ if((user.level==='lawyer'||user.teamWork===true)){
+   if(casePending(r)&&r.author!==(h.principal||user.login))decisions.push('通过','退回');
    if(['通过','接收','已签收','需重核'].includes(r.state)&&!children.some(caseOpen))decisions.push('撤回');
    if(r.kind==='送达登记'&&r.state==='通过')decisions.push('已签收');
  }
- if(r.kind==='内部移交'&&r.owner===user.login&&r.state==='通过')decisions.push('接收');
+ if(r.kind==='内部移交'&&r.owner===(h.principal||user.login)&&r.state==='通过')decisions.push('接收');
  const kinds=Object.keys(h.kinds).filter(k=>book.available(k,r));
  const total=book.confirmedTotal;
  const existing=total&&h.kinds['确认总额'].includes(r.kind)&&r.state==='通过'&&total.parent!==id?
    button('查阅已有确认总额 · '+total.state,'bizShow','link',total.id):'';
  const next=existing+(canEdit()?kinds.map(k=>button('登记'+k,'bizNext','link',k+'/'+id)).join(''):'');
+ const successor=h.items.find(x=>x.supersedes===r.id);
+ const revision=caseCredit(r.kind)?
+   (r.supersedes?button('查看修订前记录','bizShow','link',r.supersedes):'')+
+   (successor?button('查看修订后记录','bizShow','link',successor.id):
+    ['撤回','退回'].includes(r.state)?(canEdit()?button('补证重报','bizCorrect','link',r.id):''):
+    r.missing_parties?'<p class="note">旧凭证缺少收付双方，暂停记账。请律师先退回或撤回，再由经办人打开本记录补证重报。</p>':''):'';
  const due=caseMeet(r.kind)?'会议日':'期限';
  const steps=(title,items)=>items.length?'<h3>'+title+'</h3>'+
    table('kind 类型|title 事项|ref 编号|day 日期|state 状态|amount 金额（元）',items,x=>button('查阅','bizShow','link',x.id)):'';
@@ -508,16 +557,20 @@ function caseShow(h,id){
    (r.kind==='律师意见'?'<p class="muted">内部意见，不能直接对外披露。</p>':'');
  const keyData=[
     [casePrompts[r.kind]?.[0]||'依据日期',r.day],
+    ...(r.proof_payer?[['付款人',r.proof_payer],['收款人',r.proof_payee]]:[]),
+    ...(r.proof_exception?[['例外复核理由',r.proof_exception]]:[]),
     ...(r.due?[[due,r.due]]:[]),
     ...(r.owner?[[r.kind==='内部移交'?'接手人':'经办人',displayTerm(r.owner)]]:[]),
+    ...(r.asset_link?[['关联调查依据',r.asset_link]]:[]),
     ...(r.seq?[['申报序号','第 '+r.seq+' 笔']]:[]),
     ...(h.amounts.includes(r.kind)?[['登记金额',r.amount==null?'未列明':caseAmount(r.amount)]]:[])
  ];
  const details=keyData.map(([key,value])=>'<div><small>'+esc(key)+'</small><b>'+esc(value)+'</b></div>').join('');
  const values=kinds.map(k=>caseLimitLine(h,r,k)).join('');
  modal(r.title,'bizReview','<p>'+esc(r.kind)+' · '+esc(r.ref)+' · '+esc(r.state)+' · 登记人 '+esc(displayTerm(r.author))+'</p>'+
-   context+'<div class="caseFields">'+details+'</div>'+values+'<article class="caseMemo">'+esc(r.note)+'</article>'+
+   context+revision+'<div class="caseFields">'+details+'</div>'+values+'<article class="caseMemo">'+esc(r.note)+'</article>'+
    '<p>'+esc(book.labels.get(r.file)||r.source)+' · '+esc(r.locator)+'</p>'+button('查看凭证','download','link',r.file)+button('补证任务','bizFollow','link','程序/'+r.id)+
+   (r.asset_sources||[]).map(x=>x.file?button('关联合同 · '+x.product,'history','link',x.file):'').join('')+
    (r.seq?button('核对第 '+r.seq+' 笔申报','openClaim','link',r.seq):'')+
    materialSummary(r)+(next?'<div class="caseSteps">'+next+'</div>':'')+
    steps('前序依据',chain)+steps('后续办理',children)+
@@ -532,7 +585,7 @@ function renderBoard(h){
  $('main').innerHTML=pageHead('board',button('刷新','nav','','board'))+
  '<div class="auditGrid">'+[['案卷',h.quality.files],['初次识别未完成',h.quality.limited],['扫描页数（含副本）',h.quality.pages],['跨文件金额分组',h.quality.groups]].map(([k,v])=>'<article>'+k+'<br><b>'+esc(v)+'</b></article>').join('')+'</div>'+
  '<section class="card"><h2>内部核对表 · 人民币元</h2>'+table('name 统计口径|count 覆盖|expected 应核|amount 金额',h.body.metrics)+table('name 办理口径|amount 金额',Object.entries(h.body.collections).map(([name,amount])=>({name,amount})))+
- '<p class="muted">空白表示尚未核齐。向客户共享时，请从项目资料生成脱敏稿。</p><div class="row">'+button('逐笔明细','bizLines')+button('按产品查看','bizProduct')+(user.level==='operator'?'':button('客户稿审定','bizReleases'))+button('核对口径','bizQuestions')+button('查看金额核对','nav','','govern')+(user.level==='lawyer'?button('冻结内部核对表','bizFreeze','primary'):'')+button('打印当前核对表','bizPrint')+'</div></section>'+
+ '<p class="muted">空白表示尚未核齐。向客户共享时，请从项目资料生成脱敏稿。</p><div class="row">'+button('逐笔明细','bizLines')+button('按产品查看','bizProduct')+(user.level==='operator'&&!user.teamWork?'':button('客户稿审定','bizReleases'))+button('核对口径','bizQuestions')+button('查看金额核对','nav','','govern')+((user.level==='lawyer'||user.teamWork===true)?button('冻结内部核对表','bizFreeze','primary'):'')+button('打印当前核对表','bizPrint')+'</div></section>'+
  '<section class="card"><h2>版本记录</h2>'+table('at 冻结时间|author 律师|digest 版本校验值',h.snapshots.map(x=>({...x,digest:x.digest.slice(0,16)})),x=>button('查看版本','bizVersion','link',x.id)+button('导出明细','bizExport','link',x.id))+'</section>';
 }
 async function showRegion(path){
@@ -557,7 +610,7 @@ async function practiceAction(a,id){
     if(current==='center'&&centerData.docs.has(id))return centerAction('centerDoc',id);
     return
  }
- if(a==='bizProduct')return modal('按产品查看 · 申报表一','','<p>按现有产品分组汇总，待核准。未核齐的金额保留空白。</p>'+table('name 产品|lines 申报行|amount 申报合计',boardData.body.products.map(x=>({...x,lines:x.seq.join('、')}))),'','');
+ if(a==='bizProduct')return modal('按产品查看 · 申报金额','','<p>原件复核仅列已确认的申报金额，与说明书分别统计。未核齐的金额保留空白。</p>'+table('name 产品|lines 申报行|amount 申报合计',boardData.body.products.map(x=>({...x,lines:x.seq.join('、')}))),'','');
  if(a==='bizExport'){
     const res=await api('board/'+id+'?export=1',null,true),url=URL.createObjectURL(await res.blob());
     const link=document.createElement('a');link.href=url;link.download='内部核对-'+id+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);return
@@ -570,7 +623,7 @@ async function practiceAction(a,id){
     const {items}=await api('releases');dialog.close();
     if(a==='bizReleases')return modal('客户稿审批','','<p>管理员起草，律师独立核对。审核通过后由管理员发布给指定访客。原件换版后副本撤销。</p>'+table('title 来源|edition 版次|recipient 访客|days 有效天数|status 进度',items.map(r=>({...r,status:r.stale?'已换版':r.blocked?'接收账号停用':r.published?'已办理发布':r.decision||'待律师审定'})),r=>button('核验客户稿','bizRelease','link',r.id)),'','');
     const r=items.find(x=>x.id===id);
-    const act=r.stale||r.blocked||r.published?'':!r.decision&&user.level==='lawyer'?'审稿':r.decision==='通过'&&user.level==='admin'?'发布':'';
+    const act=r.stale||r.blocked||r.published?'':!r.decision&&r.author!==user.login&&(user.level==='lawyer'||user.teamWork===true)?'审稿':r.decision==='通过'&&(user.level==='admin'||user.teamOwner)&&r.author===user.login?'发布':'';
     return modal('客户稿核验','bizPublish','<p>'+esc(r.title)+' · 第 '+r.edition+' 版 · '+esc(displayTerm(r.author))+' → '+esc(displayTerm(r.recipient))+' · '+r.days+' 天</p><pre>'+esc(r.body)+'</pre>'+button('核验原件','download','link',r.file)+'<p>复核人 '+esc(displayTerm(r.actor))+'　'+esc(r.reason)+'</p>'+(act==='审稿'?'<label>处理意见<select name="decision" required>'+options([['退回','退回'],['通过','通过']])+'</select></label>'+input('reason','脱敏、接收人和披露范围核验'):act?'<input name="decision" type="hidden" value="发布">':''),r.id,act==='审稿'?'提交审稿意见':act?'发布给指定访客':'')
  }
  if(a==='bizTask'){
@@ -578,7 +631,9 @@ async function practiceAction(a,id){
    filters.set('tasks',{task:id});await nav('tasks');
    if(current!=='tasks')return;
    const r=items.find(x=>x.id===id);
-   if(r&&mayHandle(r))return action({dataset:{action:'edit',id}});
+   if(r&&mayHandle(r))return editWork(r);
+   if(r)return modal('跟进任务','','<p><b>'+esc(r.title)+'</b></p><p>'+esc(followStatus(r))+'</p>'+followEvidence(r)+
+     (canReadFile()?button('办理历史','bizChanges','link',r.id):''),r.id,'');
    if(!r)say('未找到对应任务，请清除筛选后重试。');
    return
  }
@@ -589,9 +644,13 @@ async function practiceAction(a,id){
    return k==='govern'?govAction('govDetail',r.origin):practiceAction('bizShow',r.origin)
  }
  if(a==='bizChanges'){
+   const stamp=generation;
+   const trail=items.find(x=>x.id===id)?.feedbackTrail||[];
    const reply=await api('tasks/'+id+'/history');
+   if(stamp!==generation)return;
+   const evidence=trail.length?'<h3>资料反馈</h3>'+trail.map(x=>'<article>'+esc(x.day+' · '+x.state)+'　'+button(x.title,'followEntry','link',x.entry)+'</article>').join(''):'';
    const plans=reply.plans?.length?'<h3>分派与依据</h3>'+table('at 时间|rev 版本|actor 登记人|assignee 经办人|due 期限|reason 依据|seq 申报行|document 凭证|edition 版次',reply.plans,r=>r.file?button('查看依据','history','link',r.file):''):'';
-   return modal('办理与工时历史','',plans+'<h3>办理进度</h3>'+table('at 时间|rev 版本|actor 经办|status 进度|outcome 办理结果|minutes 分钟',reply.items),'','')
+   return modal('办理与工时历史','',evidence+plans+'<h3>办理进度</h3>'+table('at 时间|rev 版本|actor 经办|status 进度|outcome 办理结果|minutes 分钟',reply.items),'','')
  }
  if(a==='bizFollow'){
    const h=await api('follow/'+id);dialog.close();
@@ -608,10 +667,16 @@ async function practiceAction(a,id){
    dialog.close();modal('银行影像 · 金额核对','','<div class="sourceRegion"></div>'+button('查看本页文字','bizPP','link',id+'/1')+button('原件','download','link',id),'','');
    return showRegion('pp/'+id+'/1/'+i)
  }
- if(a==='bizLines')return modal('逐笔申报明细 · 元','','<p>来源值按申报原列，采用值须经复核。点来源金额可核查原文。</p>'+contributionTable(boardData.body),'','');
+ if(a==='bizLines')return modal('逐笔申报明细 · 元','','<p>说明书按原列金额展示，原件建档仅列复核通过的记录。可在债权申报逐笔核对依据。</p>'+contributionTable(boardData.body),'','');
  if(a==='bizQuestions'){
     const h=boardData.body;
-    const q=[['申报总额为什么有三种数值？',h.metrics.slice(0,2).concat(h.metrics.slice(5,6)),'表一是逐笔申报合计，表二是本金、利息和已列费用相加。差额须逐笔回查。'],['专项银行去账能计作收回吗？',h.metrics.slice(6,7),'不能。去账仅说明付款侧证据，实际收回以通过复核的到账流水扣除冲正为准。'],['目前已确认和实际到账分别是多少？',Object.entries(h.collections).map(([name,amount])=>({name,amount})),'只有总额反馈时不分摊，空白表示尚无有效记录。处置回款和委托人实收分别统计。'],['已复核采用多少？',h.metrics.slice(7),'逐笔复核完毕才汇总。支持同一金额的附件不重复相加。']];
+    const metric=(...names)=>h.metrics.filter(m=>names.includes(m.name)&&m.expected);
+    const q=[
+      ['申报总额为什么有三种数值？',metric('正文列示','表一申报','表二分项'),'表一是逐笔申报合计，表二是本金、利息和已列费用相加。差额须逐笔回查。'],
+      ['专项银行去账能计作收回吗？',metric('专项去账 · 非入账'),'不能。去账仅说明付款侧证据，实际收回以通过复核的到账流水扣除冲正为准。'],
+      ['目前已确认和实际到账分别是多少？',Object.entries(h.collections).map(([name,amount])=>({name,amount})),'只有总额反馈时不分摊，空白表示尚无有效记录。处置回款和委托人实收分别统计。'],
+      ['已复核采用多少？',metric('全批复核采用','原件复核 · 已确认申报'),'原件只计已复核的明细，说明书逐笔复核完毕才汇总。两种口径不能相加。']
+    ].filter(([,values])=>values.length);
     return modal('按当前台账核对 · 人民币元','',q.map(([t,v,n])=>'<details><summary>'+t+'</summary>'+table('name 口径|amount 金额',v)+'<p>'+n+'</p></details>').join(''),'','')
  }
  if(a==='bizPrint')return window.print();
@@ -630,7 +695,7 @@ async function practiceAction(a,id){
    const x=await api('center/'+id);
    const [where,text,mode]=x.fragment,s=Array.from(text),off=x.offset_start,end=off+Array.from(x.raw).length;
    const scan=/^(第\d+页|图片)/.test(where);
-   const prev=x.marks[0],choose=scan&&x.can_mark&&canEdit()&&(!prev||['退回','撤回'].includes(prev.state)),judge=user.level==='lawyer'&&prev?.state==='送审',undo=user.level==='lawyer'&&prev?.state==='通过';
+   const prev=x.marks[0],choose=scan&&x.can_mark&&canEdit()&&(!prev||['退回','撤回'].includes(prev.state)),judge=(user.level==='lawyer'||user.teamWork===true)&&prev?.state==='送审'&&prev.actor!==user.login,undo=(user.level==='lawyer'||user.teamWork===true)&&prev?.state==='通过';
    const markForm=(choose?'<button type="button" id="pickBox" disabled>手工框选金额</button><small id="boxHelp">点击按钮后依次点选左上角和右下角</small><input type="hidden" name="state" value="送审">':judge||undo?'<label>区域复核<select name="state" required>'+options(undo?[['撤回','撤回']]:[['退回','退回'],['通过','通过']])+'</select></label>':'')+((choose||judge||undo)?input('reason','区域校对说明','text','required maxlength="500"'):'')+(prev?table('rev 版本|actor 经办|state 区域核对|reason 说明',x.marks):'');
    dialog.close();modal('金额原文','bizMark','<p>'+esc(displayTerm(where))+' · '+esc(displayTerm(mode))+' · '+esc(x.kind)+'</p><article>'+esc(s.slice(Math.max(0,off-160),off).join(''))+'<mark>'+esc(x.raw)+'</mark>'+esc(s.slice(end,end+160).join(''))+'</article><div class="sourceRegion"></div>'+button('下载对应版本','download','link',x.file)+markForm,id,choose?'提交定位复核':judge||undo?'记录定位意见':'');
    const form=dialog.querySelector('form');form.dataset.rev=prev?.rev||0;
@@ -666,6 +731,12 @@ async function practiceAction(a,id){
  if(a==='bizNew'||a==='bizWithFile')return caseCreate(h,{file:a==='bizWithFile'?id:'',parent:current==='valuation'?$('#bizRight')?.value:''});
  if(a==='bizPrices')return caseAssets(h,id);
  if(a==='bizCreateFrom')return caseCreate(h,{kind:id});
+ if(a==='bizCorrect'){
+   const prior=h.book.byId.get(id);
+   if(!prior||!caseCredit(prior.kind)||!['撤回','退回'].includes(prior.state)||h.items.some(x=>x.supersedes===id))
+     throw Error('原记录已变化，请刷新后核对。');
+   return caseCreate(h,{kind:prior.kind,parent:prior.parent,file:prior.file,prior});
+ }
  if(a==='bizNext'){
    const [kind,parent]=id.split('/');
    const record=h.book.byId.get(parent);
@@ -730,7 +801,7 @@ function contributionTable(h){return table('label 申报|amount 来源金额|sta
 // A live working paper. It has no approval, publication or account-changing actions.
 async function tracePaper(printing=false){
  if(!canReadFile()||current!=='trace')return;
- const version=++generation, fresh=await api('trace');
+ const version=++generation, fresh=await api('trace?series='+encodeURIComponent(traced.plan.id));
  if(version!==generation||current!=='trace')return;
  if(!fresh.verification)throw Error('请先核验原件');
  const build=tracePaperBody(fresh);
@@ -772,29 +843,29 @@ function tracePaperBody(h){
      const e=l.proofs.find(e=>e.role===role);
      return e?tdoc(e.file,caption):'<span>缺'+esc(caption)+'</span>'
    };
-   return '<div class="proof"><b>E0'+l.seq+'　申报第 '+l.seq+' 笔</b>　说明书表一第 '+esc(l.row1)+' 行、表二第 '+esc(l.row2)+' 行。合同第 17、22、23 页。'+
+   return '<div class="proof"><b>E0'+l.seq+'　申报第 '+l.seq+' 笔</b>　说明书表一第 '+esc(l.row1)+' 行、表二第 '+esc(l.row2)+' 行。合同专户第 '+esc(l.bank_page)+' 页、投资范围第 '+esc(l.scope_page)+' 页。'+
     '银行影像 '+l.copies+' 个路径、'+l.images+' 种内容。份额确认日 '+esc(l.day)+'。<br>'+
     '<span class="'+(l.matching==='conflict'?'warn':'')+'">付款匹配 · '+esc(labels[l.matching]||l.matching)+'</span>　用途原列「'+esc(l.memo)+'」。'+
     '<div class="row">'+proof('申报','说明书')+proof('合同','合同')+proof('份额确认','确认书')+button('全部出处与版本','traceLeg','link',l.seq)+'</div></div>'
  }).join('');
- const reports=h.reports.map((r,i)=>'<div class="proof">D0'+(i+1)+'　'+esc(r.end)+' 期末管理报告第 2–4 页。第 4 页列示 '+esc(r.as_of)+'，'+(r.end===r.as_of?'与期末一致。':'与期末日期不一致，需核对统计时点。')+tdoc(r.file,'报告原件')+'</div>').join('');
+ const reports=h.reports.map((r,i)=>'<div class="proof">D0'+(i+1)+'　'+esc(r.end)+' 管理报告组合第 '+esc(r.portfolio_page)+' 页。第 '+esc(r.date_pages.join('、'))+' 页列示 '+esc(r.as_of)+'，'+(r.end===r.as_of?'与期末一致。':'与期末日期不一致，需核对统计时点。')+tdoc(r.file,'报告原件')+'</div>').join('');
  const conflicts=legs.filter(l=>l.matching==='conflict').map(l=>'第 '+l.seq+' 笔');
  const needs=legs.filter(l=>Number(l.untraced)>0).map(l=>'F0'+l.seq);
  const count=k=>active.filter(n=>n.kind===k).length;
  const outstanding=legs.filter(l=>Number(l.pending)>0).map(l=>'F0'+l.seq);
- return '<h1>专项产品 · 付款与专户入账核查</h1><p>所选期类及关联申报　 /　金额单位为人民币元</p>'+
+ return '<h1>'+esc(h.plan.raw_label)+' · 付款与专户入账核查</h1><p>所选期类及关联申报　 /　金额单位为人民币元</p>'+
   ((staleSources||stale)?'<p class="warn">有依据已换版。原列数字仅供历史核对，穿透记录中有 '+stale+' 条须重核。请先查看版本记录。</p>':'')+
-  '<h2>三笔去账能追到哪里</h2><p>申报合计 <b>'+esc(tMoney(t.amount))+'</b>，其中本金 '+esc(tMoney(t.principal))+'。去账影像按交易去重后合计 '+esc(tMoney(t.paid))+'。'+
+  '<h2>'+legs.length+' 笔去账能追到哪里</h2><p>申报合计 <b>'+esc(tMoney(t.amount))+'</b>，其中本金 '+esc(tMoney(t.principal))+'。去账影像按交易去重后合计 '+esc(tMoney(t.paid))+'。'+
   (count('专户入账')?'见下表的逐笔核准金额。':'尚无经复核的专户入账。当前凭证只能支持核对付款和份额。')+
   (conflicts.length?'<strong class="warn">'+conflicts.join('、')+' 原始付款用途存在冲突，须另查入账与交易指令。</strong>':'')+'</p>'+
   '<div class="scroll"><table><thead><tr><th>编号与申报行</th><th>去账日期</th><th>去账</th><th>已核入账</th><th>首层划付</th><th>去账待核入账</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
   '<p>已核下游划付 '+count('下游划付')+' 条，底层标的 '+count('底层标的')+' 条。首层仅统计专户直接划付。待核金额不能据以推算损失或回款。</p>'+
   '<h2>补件建议</h2><ol>'+
   (needs.length?'<li><b>经办人向付款行、保管行及受托人核对</b>　'+needs.join('、')+' 的去账流水、专户入账回执、申购匹配记录和流水编号。逐笔比对产品名称、户名及日期。</li>':'')+
-  '<li><b>财务向受托人核对</b>　期初 '+esc(tMoney(legs[0].opening))+' 份的取得、转让及赎回台账。三次新增共 '+esc(tMoney(t.change))+' 份，末次 '+esc(tMoney(legs.at(-1).closing))+' 份。不能将期末持仓全部归到本次申报。</li>'+
-  '<li><b>律师向受托人及保管行核对</b>　'+(outstanding.length?outstanding.join('、')+' 仍有入账待追踪。':'')+'按入账批次取得交易指令、持仓清单、成交凭证及权属登记。两期披露是计划整体数据，不能分摊到个人。</li></ol>'+
-  '<div class="evidenceBlock"><h2>证据目录</h2><p>F02 至 F04 分别对应 E02 至 E04。核对申报原列和合同后，再按银行流水编号辨认同笔影像。</p>'+evidence+reports+
-  '<h2>调查范围</h2><p>取自 '+esc(h.leads[0].source_date)+' 历史调查的 '+h.leads[0].entries.length+' 条主体线索，未据此推定归入本产品。'+button('查看历史报告','traceSource','link',h.leads[0].digest)+'</p>'+
+  '<li><b>财务向受托人核对</b>　期初 '+esc(tMoney(legs[0].opening))+' 份的取得、转让及赎回台账。'+legs.length+' 次新增共 '+esc(tMoney(t.change))+' 份，末次 '+esc(tMoney(legs.at(-1).closing))+' 份。不能将期末持仓全部归到本次申报。</li>'+
+  '<li><b>律师向受托人及保管行核对</b>　'+(outstanding.length?outstanding.join('、')+' 仍有入账待追踪。':'')+'按入账批次取得交易指令、持仓清单、成交凭证及权属登记。管理报告披露是计划整体数据，不能分摊到个人。</li></ol>'+
+  '<div class="evidenceBlock"><h2>证据目录</h2><p>同序号的 F 和 E 分别表示去账与对应凭证。核对申报原列和合同后，再按银行流水编号辨认同笔影像。</p>'+evidence+reports+
+  (h.leads?.length?'<h2>调查范围</h2><p>取自 '+esc(h.leads[0].source_date)+' 历史调查的 '+h.leads[0].entries.length+' 条主体线索，未据此推定归入本产品。'+button('查看历史报告','traceSource','link',h.leads[0].digest)+'</p>':'')+
   '<small>本页按当前项目授权读取，供内部补证。实际关联和核准意见须在资金穿透页逐笔查阅。</small></div>'
 }
 

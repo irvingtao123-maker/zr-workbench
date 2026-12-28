@@ -1,10 +1,14 @@
 function renderClaimLedger(h){
-  const rows=h.items,heading=pageHead('claims')+(rows.length&&h.origin?.rows.length?'<details><summary>对照原始合同与份额凭证</summary>'+originBlock('trace',h.origin)+'</details>':'')+(rows.length?supplementList(h.supplements):'');
-  if(!rows.length&&h.origin?.rows.length){
-    $('main').innerHTML=heading+'<div class="ledgerCard">'+originBlock('claims',h.origin)+'</div>';bindOrigin();return
+  const raw=h.origin?.rows.length&&!h.origin.legacy&&!h.items.length;
+  const check=raw?'<button type="button" data-action="nav" data-id="checks" class="primary deskAction">逐笔核对'+uiIcon('arrow-right',15)+'</button>':'';
+  const rows=h.items,heading=pageHead('claims',check)+originReviewNotice(h.origin)+(rows.length&&h.origin?.rows.length?'<details><summary>对照原始合同与份额凭证</summary>'+originBlock('claims',h.origin)+'</details>':'')+(rows.length?supplementList(h.supplements):'');
+  if(raw){
+    const view=ledgerViewState($('.rawLedger'));
+    $('main').innerHTML=heading+'<div class="ledgerCard rawLedger card">'+originBlock('claims',h.origin)+'</div>';
+    bindOrigin(h.origin,view);return
   }
   if(!rows.length&&h.supplements?.length){
-    const body=h.supplements.map(x=>'<tr><td>'+button(esc(x.title),'history','link',x.file)+'</td><td>'+esc(x.kind)+'</td><td>'+esc(x.product||'待核')+(x.peer?button('核对'+x.peer.kind,'history','link',x.peer.file):'')+'</td><td>'+esc([x.summary,x.extra].filter(Boolean).join(' · ')||'待核')+'</td><td>'+esc(x.status)+'</td></tr>').join('');
+    const body=h.supplements.map(x=>'<tr><td>'+button(x.title,'history','link',x.file)+'</td><td>'+esc(x.kind)+'</td><td>'+esc(x.product||'待核')+(x.peer?button('核对'+x.peer.kind,'history','link',x.peer.file):'')+'</td><td>'+esc([x.summary,x.extra].filter(Boolean).join(' · ')||'待核')+'</td><td>'+esc(x.status)+'</td></tr>').join('');
     $('main').innerHTML=heading+'<section class="card ledgerCard"><p>按上传资料自动登记，核对后再计入申报。</p><div class="scroll"><table><thead><tr><th>资料</th><th>类别</th><th>产品</th><th>金额</th><th>状态</th></tr></thead><tbody>'+body+'</tbody></table></div></section>';
     return
   }
@@ -23,6 +27,7 @@ function renderClaimLedger(h){
     '<button type="button" class="link" id="ledgerReset">清除筛选</button>'+
     (perSheet?'<button type="button" class="ledgerSummary"></button>':'')+'</div>'+
     '<div class="row ledgerSelection"><span id="ledgerSubtotal" aria-live="polite"></span><span id="ledgerOp"></span></div><div id="results"></div></section>';
+  if(h.origin?.rows.length)bindOrigin(h.origin);
   const filter=$('#ledgerFilter'), search=$('#search'), summary=$('.ledgerSummary'), previous=filters.get('claims');
   let product=perSheet&&names.has(previous?.product)?previous.product:'', grouped=perSheet&&!!previous?.grouped;
   search.value=previous?.q||'';
@@ -71,3 +76,66 @@ function renderClaimLedger(h){
   draw();
 }
 
+
+// Keep contracts and totals on one line of sight. Evidence and the full
+// computation remain with their contract and use the same actions as checks.
+function rawLedgerTable(rows,render){
+  const {customerLabel,link,rateInfo,reviewLink,details,candidates,conflicts,locked,proofLinks}=render;
+  function breakdown(label,content){
+    return content?'<div class="ledgerLine"><b>'+label+'</b><div>'+content+'</div></div>':'';
+  }
+  const contracts=rows.map((x,index)=>{
+    const calc=rateInfo(x);
+    const count=locked(x)?(x.review.fields.allocations?.length??1):x.paymentCandidates?.length;
+    const payment=count?'<small>'+(locked(x)?(x.postedSeq?'采信流水':'送审流水'):'流水候选')+' '+count+'</small>':'';
+    const contract=link(x.file,'合同 P'+x.page);
+    const formula='年率 '+calc.rate+(calc.source?' '+link(x.file,'合同 '+calc.source):'')+
+      '　天数 '+calc.days+'　利息 / 本息（元） '+(calc.subtotal?calc.interest+' / '+calc.subtotal:'待核')+calc.note;
+    const body=breakdown('试算明细',formula)+
+      breakdown('证据',contract+proofLinks(x))+breakdown('其他依据',conflicts(x))+
+      breakdown(locked(x)?(x.postedSeq?'采信流水':'送审流水'):'付款候选',candidates(x,true));
+    return '<tr data-origin-number="'+esc(x.number)+'" data-origin-seq="'+esc(x.postedSeq??'')+'">'+
+      '<td><strong>'+esc(x.product)+'</strong><small>'+esc(x.number.slice(-8))+'</small></td>'+
+      '<td>'+customerLabel(x)+'<small>'+esc(x.source==='转让'?x.acquired:x.start)+'</small></td>'+
+      '<td><strong>'+(x.principal?money(x.principal):'待核')+'</strong><small>'+(x.shares?money(x.shares):'待核')+'</small></td>'+
+      '<td>'+calc.rate+'</td><td>'+contract+payment+'</td>'+
+      '<td>'+reviewLink(x)+(locked(x)?details(x):x.flags.length?'<small class="ledgerNeeds">'+details(x)+'</small>':'')+'</td>'+
+      '<td><button type="button" class="link" data-ledger-toggle aria-expanded="false" aria-controls="ledger-detail-'+index+'">'+
+      '<span>明细</span>'+uiIcon('chevron-down',14)+'</button>'+
+      '<template><tr class="ledgerDetail" id="ledger-detail-'+index+'"><td colspan="7">'+body+'</td></tr></template></td></tr>';
+  });
+  return '<div class="scroll ledgerScroll"><table aria-label="债权台账"><thead><tr>'+
+    ['产品 / 尾号','客户 / 取得日','本金（元）/ 份额（份）','年率','证据','核查事项','操作'].map(t=>'<th scope="col">'+t+'</th>').join('')+
+    '</tr></thead><tbody>'+contracts.join('')+'</tbody></table></div>';
+}
+
+function ledgerViewState(root){
+  const scroll=root?.querySelector('.ledgerScroll');
+  if(!scroll)return;
+  const expanded=new Set(Array.from(scroll.querySelectorAll('[data-ledger-toggle][aria-expanded="true"]'),
+    b=>b.closest('tr').dataset.originNumber));
+  return {expanded,rule:!root.querySelector('#book-formula').hidden,top:scroll.scrollTop,left:scroll.scrollLeft};
+}
+function bindLedgerDetails(el,view){
+  const rule=el.querySelector('[data-book-rule]'),formula=el.querySelector('#book-formula');
+  const setRule=show=>{
+    formula.hidden=!show;
+    rule.setAttribute('aria-expanded',String(show));
+  };
+  rule.onclick=()=>setRule(formula.hidden);
+  if(view?.rule)setRule(true);
+  for(const b of el.querySelectorAll('[data-ledger-toggle]')){
+    const row=b.closest('tr');
+    const toggle=()=>{
+      const show=b.getAttribute('aria-expanded')!=='true';
+      if(show)row.after(b.nextElementSibling.content.cloneNode(true));
+      else row.nextElementSibling?.matches('.ledgerDetail')&&row.nextElementSibling.remove();
+      row.classList.toggle('ledgerOpen',show);
+      b.setAttribute('aria-expanded',String(show));
+      b.querySelector('span').textContent=show?'收起':'明细';
+    };
+    b.onclick=toggle;
+    if(view?.expanded.has(row.dataset.originNumber))toggle();
+  }
+  if(view)el.querySelector('.ledgerScroll').scrollTo(view.left,view.top);
+}

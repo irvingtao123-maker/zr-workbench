@@ -5,8 +5,13 @@ from pathlib import Path
 import openpyxl,xlrd,pypdfium2 as pdf
 from xml.etree import ElementTree as ET
 from scan_local import BASE,recognize
-from support.local_case import WORD,docx_xml,word_text
-from support.archive_classification import classify_document,NAMES
+try:
+    from support.local_case import WORD,docx_xml,word_text
+    from support.archive_classification import classify_document,NAMES
+except ModuleNotFoundError as e:
+    if e.name!='support':raise
+    from local_case import WORD,docx_xml,word_text
+    from archive_classification import classify_document,NAMES
 from center_model import suggest,MODEL
 ENGINE='local-1'
 def fragments(data,r,ocr,issues,live=False,scans=None):
@@ -74,7 +79,14 @@ def fragments(data,r,ocr,issues,live=False,scans=None):
             issues.append('读取保存时的单元格值，通用公式未重新执行')
         else:
             wb=xlrd.open_workbook(file_contents=data)
-            sheets=((s.name,(s.row_values(i) for i in range(s.nrows))) for s in wb.sheets())
+            def value(cell):
+                if cell.ctype!=xlrd.XL_CELL_DATE:return cell.value
+                # Never guess a date from a number. Fraction-only values are
+                # times, and serial 60 in the 1900 calendar is a fictitious day.
+                if cell.value<1 or (not wb.datemode and 60<=cell.value<61):return '日期待核'
+                try:return xlrd.xldate_as_datetime(cell.value,wb.datemode).isoformat(sep=' ')
+                except (OverflowError,ValueError):return '日期待核'
+            sheets=((s.name,([value(cell) for cell in s.row(i)] for i in range(s.nrows))) for s in wb.sheets())
         for name,rows in sheets:
             for n,row in enumerate(rows,1):
                 if n>100000:raise ValueError('row limit')

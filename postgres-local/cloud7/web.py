@@ -1,4 +1,4 @@
-import origins
+import origins,project_access
 import secrets,re,json,socket
 from flask import g,request,abort
 def preferred():return ''
@@ -9,15 +9,15 @@ def projects_map():
 def install_projects(app,field):
     @app.get('/api/projects')
     def projects():
-        items=[dict(id='',title='中融信托')]
-        if g.user['level'] in ('admin','operator'):
-            items.extend(dict(id=k,title=v['title']) for k,v in projects_map().items() if authorized(v))
-        return dict(items=items,primary='',create=g.user['level'] in ('admin','operator'))
+        items=[dict(id='',title=g.c.execute('select name from zr.project where id=%s',(g.p,)).fetchone()['name'])]
+        if g.user['level'] in ('admin','operator','lawyer'):
+            items.extend(dict(id=k,title=v['title']) for k,v in projects_map().items() if authorized(v) or project_access.granted(k,v))
+        return dict(items=items,primary='',independentResearch=True,primaryAutomation=True,create=g.user['level'] in ('admin','operator'))
     @app.post('/api/projects')
     def new_project():
         if g.user['level'] not in ('admin','operator'):abort(403)
         title=field('title',80).strip()
-        if not title or title=='中融信托':abort(400)
+        if not title or title==g.c.execute('select name from zr.project where id=%s',(g.p,)).fetchone()['name']:abort(400)
         with socket.socket(socket.AF_UNIX) as s:
             s.settimeout(45)
             s.connect('/state/desk-create.sock')
@@ -27,6 +27,5 @@ def install_projects(app,field):
         return dict(id=code)
     @app.route('/api/investigation',methods=['GET','POST'])
     def product_investigation():
-        if hasattr(g,'shadow'):abort(403)
         import investigation
         return investigation.api(cloud=True)

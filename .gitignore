@@ -135,11 +135,19 @@ node_modules/
 !/postgres-local/frontend/test/
 /postgres-local/frontend/test/*
 !/postgres-local/frontend/test/*.test.mjs
+!/postgres-local/frontend/test/local-acceptance.mjs
 !/postgres-local/frontend/src/
 /postgres-local/frontend/src/**
 !/postgres-local/frontend/src/**/
 !/postgres-local/frontend/src/**/*.ts
 !/postgres-local/frontend/src/**/*.js
+
+!/postgres-local/cloud7/
+/postgres-local/cloud7/*
+!/postgres-local/cloud7/local-preview.py
+!/postgres-local/cloud7/package_sources.py
+!/postgres-local/cloud7/reproduce.py
+!/postgres-local/cloud7/reviewer.sql
 
 # Block personal material even in allowed source dirs.
 .env*
@@ -174,3 +182,9 @@ tmp/
 output/
 node_modules/
 .git-credentials
+
+/postgres-local/local_roots.py
+/postgres-local/local_project_id.py
+
+!/postgres-local/entry.js
+!/postgres-local/entry.css

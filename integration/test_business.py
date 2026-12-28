@@ -61,6 +61,20 @@ class BusinessTest(unittest.TestCase):
             self.call(actor, op, method, **data)
         self.assertEqual(error.exception.status, expected_status)
 
+    def test_full_case_viewer_is_not_a_shared_client_or_editor(self):
+        pid, other = self.layout()
+        who = identity(97,"委托人")
+        self.approve(who,"case_reader")
+        self.denied(403,ADMIN,"members","POST",projectId=pid,userId=who["id"],access="editor",version=0)
+        self.call(ADMIN,"members","POST",projectId=pid,userId=who["id"],access="viewer",version=0)
+        self.assertFalse(b.require_file_access(self.db,who,pid)["canUpload"])
+        self.assertEqual([p["id"] for p in b.visible_projects(self.db,who)],[pid])
+        with self.assertRaises(b.BusinessError):
+            b.require_file_access(self.db,who,pid,upload=True)
+        self.denied(403,who,"projects","POST",name="禁止")
+        self.call(ADMIN,"members","POST",projectId=pid,userId=who["id"],access="remove",version=1)
+        self.assertEqual(b.visible_projects(self.db,who),[])
+
     def test_registration_is_identity_bound_and_bootstrap_is_once_per_database(self):
         forged = OTHER | {"name": ADMIN["name"], "username": ADMIN["username"], "role": "admin", "status": "active"}
         pending = self.call(forged, "session")["user"]

@@ -3,7 +3,7 @@ import os, re, secrets, threading, time, json, logging
 import psycopg
 from flask import g, request, abort
 from local_project import BASE,create,prepare
-import project_runner,upload_tasks,origins
+import project_runner,upload_tasks,origins,project_access
 
 lock=threading.Lock()
 registry={}
@@ -13,11 +13,12 @@ def preferred():
 
 def authorized(item):
     return g.user['level']=='admin' or (
-        g.user['level']=='operator' and item['owner']==g.name and g.cloud==item['cloud'])
+        (g.user['level']=='operator' or g.get('team_work')) and item['owner']==g.name and g.cloud==item['cloud'])
 
 def register(name,owner,cloud):
     prepare(name)
     with psycopg.connect(dbname=name) as c:
+        project_access.prepare(c)
         origins.prepare(c)
         import desk_refresh
         desk_refresh.prepare(c)
@@ -30,25 +31,28 @@ def register(name,owner,cloud):
 
 def route(db,one):
     name=request.headers.get('X-Desk-Project','')
-    if request.endpoint in ('logout','change_password','projects','new_project','accounts','manage'):return
-    if not name:
-        if preferred() and g.user['level'] in ('operator','admin'):
-            name=preferred()
-        else:return
+    if request.endpoint in ('logout','change_password','team_display','team_password','projects','new_project','project_reviewers','accounts','manage'):return
+    if not name:return
     if not re.fullmatch('zr_project_[0-9a-f]{12}',name):abort(403)
     item=registry.get(name)
-    if not item or not authorized(item):abort(403,'请核对项目权限')
+    if not item or not (authorized(item) or project_access.granted(name,item)):abort(403,'请核对项目权限')
     if request.path.startswith(('/api/cloud','/api/opencloud','/api/admin')):abort(403)
+    if authorized(item):project_access.lock_grants(name)
+    owner=authorized(item)
+    g.team_work=False
+    g.primary_pid,g.project_name,g.project_owner=g.p,name,item['owner']
     g.primary=g.c
     g.c=db(name)
     # The primary session is revalidated on every request. Never persist a second bearer.
-    local='admin' if g.user['level']=='admin' else 'handler'
+    g.principal_login=g.name
+    local={'admin':'admin','operator':'handler','lawyer':'reviewer'}[g.user['level']]
+    if owner and local=='reviewer':local='handler'
     digest=secrets.token_hex(32)
     g.c.execute("insert into desk.session(digest,login,expires) values(%s,%s,now()+interval '1 minute')",(digest,local))
     g.shadow=digest
     one("select set_config('desk.session',%s,true)",(digest,))
     actor=one("select * from desk.identity()")
-    if not actor or actor['level']!=g.user['level']:abort(403)
+    if not actor or actor['level']!=('operator' if local=='handler' else g.user['level']):abort(403)
     g.user=actor
     g.name=local
     g.p=actor['project_id']
@@ -64,10 +68,13 @@ def baseline(name):
 def run():
     previous={}
     while True:
-        for name in list(registry) if preferred() else ["zr_workbench",*registry]:
+        for name in ["zr_workbench",*registry.copy()]:
             try:
                 if name!='zr_workbench':
                     previous[name]=project_runner.tick(name,previous.get(name))
+                else:
+                    import project_build
+                    previous[name]=project_build.advance(name,previous.get(name))
             except Exception as exc:
                 logging.warning('project intake %s %s',name,type(exc).__name__)
             try:
@@ -77,8 +84,17 @@ def run():
         time.sleep(3)
 
 def install(app,field):
+    if (BASE.parent/'authorization-hold').exists():
+        raise RuntimeError('恢复副本尚未核对最新项目授权，禁止开放访问')
     app.config['UNIFIED_LOCAL']=True
     BASE.mkdir(mode=0o700,parents=True,exist_ok=True)
+    import investigation,desk_refresh
+    with psycopg.connect(dbname='zr_workbench') as c:
+        origins.prepare(c)
+        desk_refresh.prepare(c)
+        investigation.prepare(c)
+        project_access.prepare(c)
+    project_access.install(app,lambda:registry,authorized)
     baseline('zr_workbench')
     for path in BASE.glob('zr_project_*'):
         if path.is_symlink() or not re.fullmatch('zr_project_[0-9a-f]{12}',path.name):continue
@@ -98,7 +114,8 @@ def install(app,field):
     threading.Thread(target=minutes_ai.watch,args=(preferred,registry),daemon=True,name="local-minutes").start()
     import desk_refresh
     app.add_url_rule('/api/revision','revision',desk_refresh.tick)
-    app.add_url_rule('/api/origins','origins',origins.endpoint)
+    app.add_url_rule('/api/origins','origins',origins.endpoint,methods=['GET','POST'])
+    app.add_url_rule('/api/minutes/retry','retry_minutes',__import__('meeting_flow').retry,methods=['POST'])
     @app.get('/api/incoming')
     def incoming():
         if g.user['level'] not in ('operator','admin','lawyer'):abort(403)
@@ -113,18 +130,18 @@ def install(app,field):
 
     @app.get('/api/projects')
     def projects():
-        items=[] if preferred() else [dict(id='',title='中融信托')]
+        items=[dict(id='',title=g.c.execute('select name from zr.project where id=%s',(g.p,)).fetchone()['name'])]
         for name,item in sorted(registry.copy().items()):
-            if authorized(item):items.append(dict(id=name,title=item['title'],trial=(BASE/name/'trial').exists()))
-        return dict(items=items,primary=preferred(),create=g.user['level'] in ('admin','operator'))
+            if authorized(item) or project_access.granted(name,item):items.append(dict(id=name,title=item['title'],canGrant=authorized(item),trial=(BASE/name/'trial').exists()))
+        return dict(items=items,primary='',primaryAutomation=True,create=bool(g.get('team_work') or g.user['level'] in ('admin','operator')))
 
     @app.post('/api/projects')
     def new_project():
-        if g.user['level'] not in ('admin','operator'):abort(403)
+        if g.user['level'] not in ('admin','operator') and not g.get('team_work'):abort(403)
         title=field('title',80).strip()
         if not title or not title.isprintable():abort(400)
         with lock:
-            if title=='中融信托' or any(i['title']==title for i in registry.values()):abort(409,'项目名称已使用')
+            if title==g.c.execute('select name from zr.project where id=%s',(g.p,)).fetchone()['name'] or any(i['title']==title for i in registry.values()):abort(409,'项目名称已使用')
             name=create(title)
             marker=BASE/name/'owner.json'
             tmp=marker.with_suffix('.tmp')

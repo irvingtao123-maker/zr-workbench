@@ -24,7 +24,7 @@ with scope_source as (
          or (r.kind='引证' and c.purpose='投资范围'))
 ), claims as (
     select series, array_agg(l.seq order by l.seq) seqs
-      from zr.line l where l.project_id=%s group by l.series
+      from zr.line l where l.project_id=%s and l.origin is distinct from '原件复核' group by l.series
 )
 select t.id, t.raw_label, p.name plan, l.seqs, o.rev, s.*
   from claims l join zr.tranche t on t.id=l.series join zr.product p on p.id=t.plan
@@ -59,7 +59,11 @@ def cover_scope(cover, name, plan):
 def scope_quote(text):
     # Use the catalogue's scope headings on the cited page only. The old
     # 200-character preview cut off the last asset classes in three prospectuses.
-    from support.case_evidence import CLAUSE
+    try:
+        from support.case_evidence import CLAUSE
+    except ModuleNotFoundError as exc:
+        if exc.name not in ('support','support.case_evidence'):raise
+        from case_evidence import CLAUSE
     for heading in CLAUSE.finditer(text):
         # The heading can occur mid-sentence, e.g. 不得将信托资金投资于….
         # Do not turn a prohibition or conditional permission into an affirmative excerpt.
@@ -115,12 +119,83 @@ def read_clause(row, content):
                 quote=quote,label=kind[0],scope=kind[1],status=row['status']),''
 
 
+DRAFTS = """
+select d.evidence file,d.contract_number,d.facts->>'product' plan,
+       v.edition,v.sha256,b.title,e.fragments
+  from desk.origin_claim_draft d
+  join zr.version v on v.id=d.evidence and v.project_id=d.project_id
+  join zr.document b on b.id=v.doc and b.project_id=d.project_id
+  left join desk.current_extraction e on e.file=v.id and e.engine=%s and e.sha=v.sha256
+ where d.project_id=%s and d.facts->>'product' is not null
+   and (%s::uuid is null or d.evidence=%s)
+   and not exists(select from zr.version n where n.prior=v.id)
+   and (not exists(select from desk.delivery y where y.file=v.id) or
+        exists(select from desk.delivery y where y.file=v.id and not exists(
+          select from desk.removal r where (r.path,r.project_id)=(y.path,y.project_id) and r.desired<>'恢复')))
+ order by plan,d.contract_number
+"""
+
+
+def proposed_pages(fragments):
+    """Use extraction as a locator only. Quotes are re-read from the current PDF."""
+    pages=defaultdict(list)
+    for fragment in fragments or ():
+        if not isinstance(fragment,(list,tuple)) or len(fragment)<2:continue
+        marker=re.search(r'第\s*([1-9]\d{0,4})\s*页',str(fragment[0]))
+        if marker:pages[int(marker[1])].append(str(fragment[1]))
+    return [n for n,parts in sorted(pages.items()) if scope_quote(re.sub(r'\s+','',''.join(parts)))]
+
+
+def draft_clause(row,content):
+    try:
+        meta,fp=content(row['file'])
+        with fp:
+            if not meta['filename'].lower().endswith('.pdf') or meta['sha256']!=row['sha256']:
+                return None,'请核对合同原件格式或版本'
+            candidates=proposed_pages(row.get('fragments'))
+            with PDF_LOCK,pdf.PdfDocument(fp) as doc:
+                cover=page_text(doc,1)
+                from origin_inputs import product_name,normalize_label,normalize_code
+                identified=product_name(cover)
+                suffix=row['contract_number'].rsplit('-E-',1)[-1]
+                if identified!=normalize_label(row['plan']) or len(suffix)<4 or not re.search(
+                    r'(?<![A-Z0-9])'+re.escape(normalize_code(suffix))+r'(?![A-Z0-9])',normalize_code(cover)):
+                    return None,'合同封面与产品或合同编号尚未核实'
+                # Recheck each candidate, including the actual PDF page of a redacted copy.
+                def scan(numbers):
+                    hits={}
+                    for n in numbers:
+                        if not 1<=n<=len(doc):continue
+                        q=scope_quote(page_text(doc,n))
+                        if q:hits.setdefault(q,n)
+                        if len(hits)>1:break
+                    return hits
+                hits=scan(candidates)
+                if not hits:hits=scan(range(1,min(200,len(doc))+1))
+    except HTTPException as exc:
+        if exc.code not in (404,409):raise
+        return None,'未能核实原件及版次'
+    except (OSError,ValueError,RuntimeError,IndexError,pdf.PdfiumError):
+        return None,'合同原件暂无法核读'
+    if len(hits)!=1:
+        return None,'投资范围有多处表述，需核对适用条款' if hits else '合同中暂未定位到完整投资范围条款'
+    quote,page=next(iter(hits.items()))
+    return dict(file=str(row['file']),title=row['title'],edition=row['edition'],page=page,
+                quote=quote,label='合同条款',scope='本笔合同',status='原件摘录 · 待核'),''
+
+
 def scope_products(rows,content,project,only=None):
     groups = defaultdict(list)
     for row in rows(SOURCES,(project,project)):
         if only is None or row['id']==only:
             groups[row['id']].append(row)
     result = []
+    from center_parse import ENGINE
+    for row in rows(DRAFTS,(ENGINE,project,only,only)):
+        clause,reason=draft_clause(row,content)
+        result.append(dict(key=str(row['file']),file=str(row['file']),plan=row['plan'],
+                  name=row['plan']+' · '+row['contract_number'].rsplit('-E-',1)[-1],
+                  seqs=[],clause=clause,reason=reason))
     for key,sources in groups.items():
         row = sources[0]
         product = dict(key=str(key),name=row['raw_label'],plan=row['plan'],seqs=row['seqs'],clause=None)
