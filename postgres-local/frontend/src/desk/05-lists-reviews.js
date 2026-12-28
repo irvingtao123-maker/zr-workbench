@@ -57,7 +57,7 @@ async function renderNavigation(key,fromReview=false,automatic=false){
   }
   const section=Object.hasOwn(casePages,key);
   const endpoint=section?'procedure':['home','accounts','shares','checks','trace','cloud','center','govern','board'].includes(key)?key:'list/'+key;
-  const h=key==='review'?await getReviews():await api(endpoint);
+  const h=key==='review'?await getReviews():await api(key==='trace'?'trace?view=overview':endpoint);
   if(version!==generation)return;
   if(!user){
     const valid=passwordEntry ? !h.user.cloud && (h.user.level==='admin')===adminEntry : h.user.cloud&&(h.user.level==='operator'||(h.user.team&&['lawyer','reader'].includes(h.user.level)));

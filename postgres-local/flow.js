@@ -289,7 +289,7 @@ return function renderSankey(h,state){
  if(h.scopeOnly){state.mode??='scope'}
  // A verified payment graph belongs to exactly one tranche, not to every option.
  let products=[{key:primary,name:h.plan.raw_label,seqs:h.legs.map(l=>l.seq)}];
- state.product??=primary;
+ state.product??=h.pendingSeries||primary;
  state.mode=read?(state.mode||'scope'):'report';
  if(!read)state.product=primary;
  const tabs=read?'<nav class="traceViews" aria-label="投向追踪视图">'+
@@ -456,6 +456,9 @@ return function renderSankey(h,state){
    if(!loading){traced=h;announce(product)}
    if(!scope&&all){blank('请选择要核对付款和持仓的具体产品。');return}
    if(!scope&&product?.file&&draftFunds(product))return;
+   if(!scope&&product?.key===h.pendingSeries&&h.paymentWarning){
+     blank('付款链待核实，'+h.paymentWarning+'。请核对最新合同与付款凭证。',button('查找卷内材料','traceFiles','',product.name));return;
+   }
    if(!scope&&product?.mapped&&product.key!==primary){loadSeries(product);return}
    if(!scope&&h.scopeOnly){blank('尚无已核实的付款与持仓关联，请先核对候选凭证。');return}
    if(!scope&&!all&&state.product!==primary){

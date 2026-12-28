@@ -130,6 +130,12 @@ def install_trace(app,rows,one,guard,field,audit,content):
                     '报告版本需核对','报告金额比例不平','报告组合合计不符','组合明细重复'}
                 if reason=='account unavailable':reason='收款账号或开户行待核实'
                 elif reason not in known:reason='原件与登记信息不符'
+                # A stale transfer proof cannot invalidate independently read contract pages.
+                # Never return partially verified legs, totals or reports, even on the overview.
+                if request.args.get('view')=='overview' and not series:
+                    return dict(scopeOnly=True,plan=dict(id=None,raw_label=''),legs=[],nodes=[],
+                                reports=[],extra=[],leads=h.get('leads',[]),
+                                pendingSeries=str(h['plan']['id']),paymentWarning=reason)
                 abort(409,reason+'，暂停展示，请重新核查')
         else:
             try:require_current_reports(h)

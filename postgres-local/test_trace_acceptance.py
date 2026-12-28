@@ -257,4 +257,27 @@ class Binding(unittest.TestCase):
         self.assertIsNone(practice.totals(by)['处置回款'])
 
 
+
+class IndependentScope(unittest.TestCase):
+    def test_stale_payment_never_leaks_partial_chain(self):
+        import trace_api
+        app=Flask(__name__)
+        trace_api.install_trace(app,MagicMock(),MagicMock(),MagicMock(),None,None,None)
+        @app.before_request
+        def user():
+            g.user={'level':'operator'}
+            g.p=uuid4()
+        plan=uuid4()
+        chain={'plan':{'id':plan},'legs':[{'amount':123}],'reports':[{'partial':True}],'nodes':[{}]}
+        with patch.object(trace_data,'mapped_series',return_value=[plan]),patch.object(trace_api,'data',return_value=chain),patch.object(trace_data,'verify_sources',side_effect=ValueError('private diagnostic')):
+            client=app.test_client()
+            view=client.get('/api/trace?view=overview')
+            self.assertEqual(view.status_code,200)
+            self.assertTrue(view.json['scopeOnly'])
+            self.assertEqual(view.json['pendingSeries'],str(plan))
+            self.assertNotIn('private',view.text)
+            for key in ('legs','reports','nodes'):self.assertEqual(view.json[key],[])
+            self.assertEqual(client.get('/api/trace').status_code,409)
+            self.assertEqual(client.get('/api/trace?view=overview&series='+str(plan)).status_code,409)
+
 if __name__=='__main__':unittest.main()
