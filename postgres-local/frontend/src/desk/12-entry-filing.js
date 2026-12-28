@@ -8,19 +8,27 @@ async function finishCloudLogin(){
   const hash=location.hash,match=/^#cloud-login(?:\.([a-f0-9]{24}))?$/.exec(hash);
   if(!hash.startsWith('#cloud-'))return enterCloud();
   history.replaceState(null,'',deskPrefix+'/');
-  if(!match)return cloudNotice('云盘授权未完成','登录已取消或授权已过期。请重新登录。');
+  if(!match){
+    const lastAttempt=Number(sessionStorage.getItem('zr-login-retry')||0);
+    if(hash==='#cloud-failed' && Date.now()-lastAttempt>60000){
+      sessionStorage.setItem('zr-login-retry',String(Date.now()));
+      sessionStorage.setItem('zr-reauth','1');
+      return enterCloud();
+    }
+    return cloudNotice('登录未完成','请重试，或联系管理员。');
+  }
   const stamp=++authEpoch;
-  cloudNotice('正在核对项目权限','请稍候，工作台正在核对你的云盘身份和项目授权。','');
+  cloudNotice('正在核对项目权限','请稍候。','');
   try{
     const result=await api('opencloud/session',match[1]?{flow:match[1]}:{});
     if(stamp!==authEpoch)return;
     token=result.token;last=Date.now();
-    sessionStorage.removeItem('zr-reauth');
+    sessionStorage.removeItem('zr-reauth');sessionStorage.removeItem('zr-login-retry');
     await nav('home');
   }catch(e){
     if(stamp!==authEpoch)return;
     releaseSession();resetView();
-    cloudNotice('未能进入工作台',e.message||'请核对云盘授权后重试。');
+    cloudNotice('未能进入工作台',e.message||'请稍后重试。');
   }
 }
 finishCloudLogin();

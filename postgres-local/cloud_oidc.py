@@ -19,6 +19,8 @@ except ModuleNotFoundError as e:
 CERT=CLOUD_HOME/'tls/localhost-leaf.crt'
 LOCK=threading.Lock()
 PENDING={}
+LOGIN_WINDOW=300
+LOGIN_LIMIT=8*3600
 TICKETS={}
 ACTIVE={}
 BROWSERS={}
@@ -172,14 +174,14 @@ def require_current(one):
     if key!=browser_id():abort(401)
     if take_login(uid,one)!=g.user:
         discard(g.digest)
-        abort(401,'云盘授权已变化或同步暂停，请核对后重新登录')
+        abort(401,'访问权限已变化，请重新登录')
     try:
         me=cloud('/graph/v1.0/me',access=access)
         check(me.get('accountEnabled',True) is True and str(UUID(me['id']))==uid)
         g.cloud_profile=me
     except Exception:
         discard(g.digest)
-        abort(401,'云盘会话已失效，请重新登录')
+        abort(401,'登录已失效，请重新登录')
     with LOCK:
         if ACTIVE.get(g.digest)!=entry or key not in BROWSERS:abort(401)
 def discard(digest):
@@ -198,14 +200,42 @@ def install(app,one,audit):
         with LOCK:
             challenge=bool(BROWSERS.get(browser,())[1:])
         prompt=challenge or request.cookies.get(REAUTH)=='1' or request.args.get('reauth')=='1'
-        key=fresh(PENDING,300,state,nonce,verifier,prompt,browser)
+        # Only parallel native forms support renewal. The callback still needs a
+        # fresh five-minute window. Dormant forms are evicted first under load.
+        with LOCK:
+            prune()
+            now=time.monotonic()
+            if len(PENDING)>=128:
+                dormant=next((k for k,v in PENDING.items() if v[1]<=now),None)
+                if not dormant:abort(429)
+                PENDING.pop(dormant)
+            key=secrets.token_urlsafe(32)
+            lifetime=LOGIN_LIMIT if flow else LOGIN_WINDOW
+            PENDING[key]=(now+lifetime,now+LOGIN_WINDOW,state,nonce,verifier,prompt,browser)
         params=dict(response_type='code',client_id=CLIENT,redirect_uri=RETURN,scope='openid profile',
             state=state,nonce=nonce,code_challenge_method='S256',code_challenge=encode(hashlib.sha256(verifier.encode()).digest()))
         if prompt:params['prompt']='login'
         res=redirect(ORIGIN+'/signin/v1/identifier/_/authorize?'+urlencode(params),303)
-        res.set_cookie(BROWSER+flow,key,path=PREFIX+'/oidc',httponly=True,secure=SECURE,samesite='Lax',max_age=300)
+        res.set_cookie(BROWSER+flow,key,path=PREFIX+'/oidc',httponly=True,secure=SECURE,samesite='Lax',max_age=lifetime)
         res.set_cookie(SSO_BROWSER,browser,path='/',httponly=True,secure=SECURE,samesite='Lax',max_age=8*3600)
         return res
+    @app.post('/oidc/renew')
+    def oc_renew():
+        # No password, grant or session is issued here. Only the originating
+        # browser can renew an unconsumed form within its absolute lifetime.
+        if (request.headers.get('Origin')!=ORIGIN or
+            request.headers.get('Sec-Fetch-Site') not in (None,'same-origin')):abort(403)
+        state=request.headers.get('X-Desk-Login','')
+        if not re.fullmatch(r'[a-f0-9]{24}\.[A-Za-z0-9_-]{43}',state):abort(400)
+        key=request.cookies.get(BROWSER+state[:24])
+        with LOCK:
+            prune()
+            item=PENDING.get(key)
+            if (not item or not hmac.compare_digest(item[2],state)
+                    or item[-1]!=browser_id() or item[-1] not in BROWSERS):abort(409)
+            PENDING[key]=(item[0],min(item[0],time.monotonic()+LOGIN_WINDOW),*item[2:])
+        return '',204,{'Cache-Control':'no-store'}
+
     @app.get('/oidc/callback')
     def oc_callback():
         marker=request.args.get('state','').partition('.')[0]
@@ -214,7 +244,8 @@ def install(app,one,audit):
         ticket=None
         try:
             check(entry and 'error' not in request.args and len(request.args.getlist('state'))==1)
-            _,state,nonce,verifier,prompt,browser=entry
+            _,deadline,state,nonce,verifier,prompt,browser=entry
+            check(time.monotonic()<deadline)
             check(browser_id()==browser)
             check(hmac.compare_digest(state,request.args['state']))
             check(request.args.getlist('iss') in ([],[ORIGIN]))
@@ -239,13 +270,13 @@ def install(app,one,audit):
         flow=g.body.get('flow','')
         if not isinstance(flow,str) or (flow and not re.fullmatch('[a-f0-9]{24}',flow)):abort(400)
         entry=consume(TICKETS,TICKET+flow)
-        if not entry:abort(401,'云盘登录凭据无效或已使用')
+        if not entry:abort(401,'登录已失效')
         _,uid,access,until,id_token,browser=entry
         if browser_id()!=browser:abort(401)
         ttl=int(until-time.monotonic())
         if ttl<1:abort(401)
         g.user=take_login(uid,one)
-        if not g.user:abort(403,'该云盘账号尚未绑定、无有效授权，或同步状态需要核对')
+        if not g.user:abort(403,'当前账号暂时无法访问项目，请联系管理员核对权限')
         name=g.user['login']
         if app.config.get('TEAM_ACCOUNTS') and g.user['level'] in ('reader','lawyer'):
             one("select pg_advisory_xact_lock(hashtextextended('team:'||%s,0))",(name,))

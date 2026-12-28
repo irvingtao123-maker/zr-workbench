@@ -115,5 +115,55 @@ class LogoutTests(unittest.TestCase):
         self.assertFalse(oc.PENDING)
 
 
+    def form(self, web):
+        url = web.get(oc.PREFIX+'/oidc/start?parallel=1&reauth=1', base_url=self.base).location
+        return parse_qs(urlsplit(url).query)['state'][0]
+
+    def renew(self, web, state, origin=None):
+        return web.post(oc.PREFIX+'/oidc/renew',base_url=self.base,
+                        headers={'Origin':origin or self.base,'X-Desk-Login':state}).status_code
+
+    def test_idle_form_renews_once_without_extending_session(self):
+        web=self.app.test_client()
+        state=self.form(web)
+        expiry=next(iter(oc.BROWSERS.values()))[0]
+        now=time.monotonic()+720
+        callback=oc.PREFIX+'/oidc/callback?code=sample&state='+state
+        with patch.object(oc.time,'monotonic',return_value=now),patch.object(oc,'exchange',return_value=('uid','token',now+60,'hint')) as exchange:
+            self.assertEqual(self.renew(web,state),204)
+            self.assertEqual(next(iter(oc.BROWSERS.values()))[0],expiry)
+            self.assertFalse(oc.ACTIVE or oc.TICKETS)
+            self.assertIn('#cloud-login.',web.get(callback,base_url=self.base).location)
+            self.assertEqual(self.renew(web,state),409)
+            self.assertIn('#cloud-failed',web.get(callback,base_url=self.base).location)
+            exchange.assert_called_once()
+
+    def test_renewal_rejects_other_origins_browsers_and_logged_out_tabs(self):
+        web=self.app.test_client()
+        state=self.form(web)
+        other=self.form(web)
+        self.assertEqual(self.renew(web,state,'https://example.invalid'),403)
+        self.assertEqual(self.renew(self.app.test_client(),state),409)
+        self.assertEqual(self.renew(web,state[:25]+other[25:]),409)
+        self.assertEqual(self.renew(web,state),204)
+        self.assertEqual(self.renew(web,other),204)
+        web.get(oc.PREFIX+'/oidc/cloud-ended',base_url=self.base)
+        self.assertEqual(self.renew(web,state),409)
+        self.assertEqual(self.renew(web,other),409)
+
+    def test_login_deadlines_still_apply(self):
+        web=self.app.test_client()
+        state=self.form(web)
+        other=self.form(web)
+        now=time.monotonic()
+        with patch.object(oc.time,'monotonic',return_value=now+301),patch.object(oc,'exchange') as exchange:
+            result=web.get(oc.PREFIX+'/oidc/callback?code=sample&state='+state,base_url=self.base)
+            self.assertIn('#cloud-failed',result.location)
+            exchange.assert_not_called()
+        with patch.object(oc.time,'monotonic',return_value=now+oc.LOGIN_LIMIT+1):
+            self.assertEqual(self.renew(web,other),409)
+            self.assertFalse(oc.PENDING)
+
+
 if __name__ == '__main__':
     unittest.main()

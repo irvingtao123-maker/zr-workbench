@@ -77,9 +77,9 @@ function signIn(first=false){
       (adminEntry?input('login','管理员账号','text','required value="admin" autocomplete="username"'):account)+input('password','密码','password','required autocomplete="current-password"'))+
     '<button class="primary">'+(setup?'启用管理员账号':'登录')+'</button>'+
     (adminEntry?button(setup?'返回登录':'首次使用 · 启用管理员','toggle','link'):'')+
-    '<div class="authLinks"><a href="'+deskPrefix+'/">使用云盘账号登录</a></div></form>';
+    '<div class="authLinks"><a href="'+deskPrefix+'/">重新登录</a></div></form>';
 }
-function cloudNotice(title,message,retry='使用云盘账号登录'){
+function cloudNotice(title,message,retry='重新登录'){
   document.title=title+' · 中融信托';
   app.innerHTML='<section class="login card" aria-live="polite"><small>中融信托　/　项目工作台</small><h1>'+esc(title)+'</h1><p>'+esc(displayTerm(message))+'</p>'+
     (retry?button(retry,'loginCloud','primary'):'')+
@@ -106,16 +106,16 @@ async function explicitLogout(confirmed=null){
           ?location.origin+'/signin/v1/identifier/_/endsession?'+new URLSearchParams({id_token_hint:hint,post_logout_redirect_uri:location.origin+'/'})
           :result.redirect;
         if(new URL(target,location.href).origin!==location.origin){resetView();location.replace(target);return}
-        signIn();cloudNotice('正在退出','正在结束云盘登录会话，请稍候。','');
+        signIn();cloudNotice('正在退出','请稍候。','');
         const reply=await fetch(target,{credentials:'same-origin',redirect:'follow',cache:'no-store',signal:AbortSignal.timeout(10000)});
         if(!reply.ok)throw Error('云盘注销未确认');
         if(themedLogin)return enterCloud();
-        cloudNotice('已退出','工作台和云盘已退出，请重新登录。','再次登录');return
+        cloudNotice('已退出','请重新登录。','再次登录');return
       }
-      signIn();cloudNotice('已退出工作台','云盘注销尚未确认，请通过云盘账号菜单退出后再登录。','再次登录');return;
+      signIn();cloudNotice('已退出工作台','退出尚未确认，请关闭浏览器后重试。','再次登录');return;
     }
     signIn();
-  }catch(e){signIn();if(isCloud)cloudNotice('已退出工作台','服务器注销未确认，请先退出云盘。','再次登录')}
+  }catch(e){signIn();if(isCloud)cloudNotice('已退出工作台','退出尚未确认，请关闭浏览器后重试。','再次登录')}
 }
 async function enterCloud(){
   const stamp=++authEpoch;
@@ -125,9 +125,9 @@ async function enterCloud(){
     const ready=res.ok&&(await res.json()).ready===true;
     if(stamp!==authEpoch)return;
     if(ready){location.replace(deskPrefix+'/oidc/start?parallel=1'+(sessionStorage.getItem('zr-reauth')==='1'?'&reauth=1':''));return}
-    cloudNotice('暂时无法登录','云盘授权或项目同步尚未就绪。请稍后重试，或联系管理员核对绑定。','重试');
+    cloudNotice('暂时无法登录','项目服务暂时不可用，请稍后重试。','重试');
   }catch(e){
-    if(stamp===authEpoch)cloudNotice('工作台连接中断','请确认本机服务已启动，再重新连接。','重试');
+    if(stamp===authEpoch)cloudNotice('工作台连接中断','请检查网络后重试。','重试');
   }
 }
 const views={
