@@ -150,3 +150,171 @@ test('a detail response from a previous governance page never opens a dialog',as
   calls[0].resolve({});
   await detail;
 });
+
+const firstPage='govern?view=candidates&page=0';
+function idleDesk(){
+  const d=desk(),{ctx,ui}=d;
+  const queue=[],ready=new Map(),pending=new Map();
+  // Local renders replace the same controls as a full navigation.
+  let html='';
+  Object.defineProperty(ui.main,'innerHTML',{
+    set(value){
+      html=value;
+      for(const key of Object.keys(ui))if(key!=='main')delete ui[key];
+    },
+    get(){return html}
+  });
+  Object.assign(ctx,{
+    generation:1,
+    $:id=>id==='.returnReview'?ui[id]:(ui[id]??={}),
+    pageHead:(_key,tools)=>tools,
+    queueIdleRead:path=>queue.push(path),
+    peekIdleRead:path=>ready.get(path)||null,
+    takeIdleRead:path=>ready.has(path)?Promise.resolve(ready.get(path)):pending.get(path)?.then(data=>{
+      if(data)ready.set(path,data);
+      return data;
+    })||null
+  });
+  ctx.renderGovern(d.core);
+  return {...d,queue,ready,pending};
+}
+
+test('only the first page and a single full list are scheduled after core, never a detail',async()=>{
+  const {ctx,ui,calls,queue,full,change,results,pending}=idleDesk();
+  assert.deepEqual(queue,[firstPage,'govern']);
+  assert.equal(calls.length,0);
+  assert.match(results(),/30 条 · 1 \/ 2/);
+  const request=Promise.withResolvers();
+  pending.set(firstPage,request.promise);
+  ui['.returnReview']={};
+  const open=change('候选组');
+  assert.equal(calls.length,0);
+  request.resolve(page(full,0));
+  await open;
+  assert.match(results(),/55 条 · 1 \/ 3.*C0.*C24$/);
+  assert.match(ui.main.innerHTML,/返回复核清单/);
+  assert.deepEqual(queue,[firstPage,'govern']);
+  ctx.renderGovern(page(full,1));
+  assert.deepEqual(queue,[firstPage,'govern','govern']);
+  ctx.renderGovern(full);
+  assert.equal(queue.length,3);
+});
+
+test('ready full list wins over older page, powers every page, search and counts',async()=>{
+  const {ctx,ui,ready,calls,full,change,results}=idleDesk();
+  ready.set(firstPage,{...page(full,0),candidateTotal:54});
+  ready.set('govern',full);
+  await change('候选组');
+  assert.match(results(),/55 条 · 1 \/ 3.*C0.*C24$/);
+  assert.doesNotMatch(ui.main.innerHTML,/返回复核清单/);
+  await ctx.govAction('govNext');
+  assert.match(results(),/55 条 · 2 \/ 3.*C25.*C49$/);
+  await ctx.govAction('govNext');
+  assert.match(results(),/55 条 · 3 \/ 3.*C50.*C54$/);
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.govData)),page(full,2));
+  const metrics=ui['#govMetrics'];
+  metrics.open=true;
+  await metrics.ontoggle();
+  assert.match(ui['#govAnalysis'].textContent,/10 \/ 55/);
+  await ui['#govSearch'].oninput({target:{value:'#19'}});
+  assert.match(results(),/1 条 · 1 \/ 1.*C19$/);
+  assert.equal(calls.length,0);
+  assert.equal(full.facts.length,86);
+  const detail=ctx.govAction('govDetail','C19');
+  assert.equal(calls[0].path,'govern/C19');
+  ctx.current='home';
+  calls[0].resolve({});
+  await detail;
+});
+
+test('typing joins the current list request and uses the latest local search',async()=>{
+  const {ui,ready,pending,full,change,results,calls}=idleDesk();
+  ready.set(firstPage,page(full,0));
+  const request=Promise.withResolvers();
+  pending.set('govern',request.promise);
+  await change('候选组');
+  await change('申报');
+  await change('候选组');
+  assert.match(results(),/55 条 · 1 \/ 3.*C0.*C24$/);
+  const search=ui['#govSearch'];
+  const open=search.oninput({target:{value:'#1'}});
+  search.oninput({target:{value:'#52'}});
+  request.resolve(full);
+  await open;
+  assert.match(results(),/1 条 · 1 \/ 1.*C52$/);
+  assert.equal(calls.length,0);
+});
+
+test('expired candidates take the original foreground route, failed prefetch retries once',async()=>{
+  const {ctx,ready,pending,calls,full,change,results}=idleDesk();
+  ready.set('govern',full);
+  await change('候选组');
+  ready.clear();
+  const second=ctx.govAction('govNext');
+  assert.equal(calls[0].path,'govern?view=candidates&page=1');
+  calls[0].resolve(page(full,1));
+  await second;
+  pending.set('govern',Promise.resolve(null));
+  const next=ctx.govAction('govNext');
+  await new Promise(setImmediate);
+  assert.equal(calls[1].path,'govern?view=candidates&page=2');
+  calls[1].resolve(page(full,2));
+  await next;
+  assert.match(results(),/55 条 · 3 \/ 3.*C50.*C54$/);
+  assert.equal(calls.length,2);
+});
+
+test('leaving the view discards pending results and suppressed reads do not retry elsewhere',async()=>{
+  for(const success of [true,false]){
+    const {ctx,ui,core,pending,calls,full,change,results,errors}=idleDesk();
+    const request=Promise.withResolvers();
+    pending.set('govern',request.promise);
+    const metrics=ui['#govMetrics'];
+    metrics.open=true;
+    const count=metrics.ontoggle(),global=change('跨文档');
+    ctx.generation++;
+    request.resolve(success?full:null);
+    await Promise.all([count,global]);
+    assert.equal(ctx.govData,core);
+    assert.match(results(),/30 条 · 1 \/ 2/);
+    assert.doesNotMatch(ui['#govAnalysis'].textContent,/10 \/ 55/);
+    assert.deepEqual(errors,[]);
+    assert.equal(calls.length,0);
+  }
+});
+
+test('expired global search, clearing a query and paging require renewed authorization',async()=>{
+  for(const action of ['clear','next','filter']){
+    const {ctx,ui,ready,calls,full,change,results,errors}=idleDesk();
+    ready.set('govern',full);
+    await change('候选组');
+    await ui['#govSearch'].oninput({target:{value:'测试'}});
+    assert.match(results(),/55 条 · 1 \/ 3.*C0.*C24$/);
+    assert.equal(calls.length,0);
+    ready.clear();
+    const retry=action==='clear'?ui['#govSearch'].oninput({target:{value:''}}):
+      action==='next'?ctx.govAction('govNext'):change('待判读');
+    assert.equal(calls[0].path,action==='clear'?firstPage:'govern');
+    assert.doesNotMatch(results(),/C0|C25/);
+    calls[0].reject(Error('无权读取'));
+    await retry;
+    assert.deepEqual(errors,['无权读取']);
+    assert.match(results(),/请刷新/);
+    assert.doesNotMatch(results(),/C0|C25/);
+  }
+});
+
+test('a displayed first page also obeys expiry before changing back to claims or searching',async()=>{
+  for(const source of [firstPage,'govern'])for(const mode of ['claims','search']){
+    const {ui,ready,calls,core,full,change,results}=idleDesk();
+    ready.set(source,source===firstPage?page(full,0):full);
+    await change('候选组');
+    ready.clear();
+    const claims=mode==='claims';
+    const request=claims?change('申报'):ui['#govSearch'].oninput({target:{value:'#48'}});
+    assert.equal(calls[0].path,claims?'govern?view=core':'govern');
+    calls[0].resolve(claims?core:full);
+    await request;
+    assert.match(results(),claims?/30 条 · 1 \/ 2/:/1 条 · 1 \/ 1.*C48$/);
+  }
+});

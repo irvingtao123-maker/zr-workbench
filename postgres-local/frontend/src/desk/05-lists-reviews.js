@@ -42,6 +42,7 @@ function showNavigationProgress(key,signal){
 async function nav(key,fromReview=false,automatic=false){
  if(user&&!canVisit(key))throw Error('当前账号无权查看');
  if(automatic&&navigationCount)return false;
+ if(typeof clearIdleReads==='function')clearIdleReads();
  navigationRequest?.abort();
  const request=navigationRequest=new AbortController();
  const expected=generation+1;
@@ -192,6 +193,8 @@ async function renderNavigation(key,fromReview,automatic,signal){
   }
   if(key==='files')refreshDrive(h.drive);
   const changed=key!==current;
+  if(changed&&current==='govern')govData=null;
+  if(changed&&current==='board')boardData=null;
   const viaReview=fromReview||(!changed&&!!$('.returnReview'));
   current=key;page=0;items=h.items||[];
   reviewRows=[];

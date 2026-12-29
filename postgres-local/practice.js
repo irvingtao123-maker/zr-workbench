@@ -588,6 +588,7 @@ function renderBoard(h){
  '<section class="card"><h2>内部核对表 · 人民币元</h2>'+table('name 统计口径|count 覆盖|expected 应核|amount 金额',h.body.metrics)+table('name 办理口径|amount 金额',Object.entries(h.body.collections).map(([name,amount])=>({name,amount})))+
  '<p class="muted">空白表示尚未核齐。向客户共享时，请从项目资料生成脱敏稿。</p><div class="row">'+button('逐笔明细','bizLines')+button('按产品查看','bizProduct')+(user.level==='operator'&&!user.teamWork?'':button('客户稿审定','bizReleases'))+button('核对口径','bizQuestions')+button('查看金额核对','nav','','govern')+((user.level==='lawyer'||user.teamWork===true)?button('冻结内部核对表','bizFreeze','primary'):'')+button('打印当前核对表','bizPrint')+'</div></section>'+
  '<section class="card"><h2>版本记录</h2>'+table('at 冻结时间|author 律师|digest 版本校验值',h.snapshots.map(x=>({...x,digest:x.digest.slice(0,16)})),x=>button('查看版本','bizVersion','link',x.id)+button('导出明细','bizExport','link',x.id))+'</section>';
+ if(h.digest&&canReadFile()&&typeof queueIdleRead==='function')queueIdleRead('board?view=details');
 }
 async function boardDetail(view){
  const board=boardData,stamp=generation,epoch=authEpoch,project=selectedProject;
@@ -608,13 +609,17 @@ async function boardDetail(view){
  dialog.addEventListener('close',stop);
  try{
    let h=board.details;
-   if(!h||h.stamp!==stamp||h.epoch!==epoch||h.project!==project||h.login!==login||$('[data-live-notice]')){
+   if(!h||h.stamp!==stamp||h.epoch!==epoch||h.project!==project||h.login!==login||h.expires<=Date.now()||$('[data-live-notice]')){
      board.details=null;
-     const rows=await api('board?view=details',undefined,false,false,2,request.signal);
+     const path='board?view=details';
+     const warm=typeof takeIdleRead==='function'&&takeIdleRead(path);
+     let rows=warm?await warm:null;
+     if(!active())return;
+     if(!rows)rows=await api(path,undefined,false,false,2,request.signal);
      if(!active())return;
      if(!board.digest||rows.digest!==board.digest)throw Error('依据已更新，请关闭窗口并刷新交付材料后再核对。');
      if(!Array.isArray(rows.body?.products)||!Array.isArray(rows.body?.contributions))throw Error('明细不完整，请刷新交付材料后重试。');
-     h=board.details={stamp,epoch,project,login,body:rows.body};
+     h=board.details={stamp,epoch,project,login,body:rows.body,expires:Date.now()+30000};
    }
    pending.outerHTML=products?
      '<p>原件复核仅列已确认的申报金额，与说明书分别统计。未核齐的金额保留空白。</p>'+table('name 产品|lines 申报行|amount 申报合计',h.body.products.map(x=>({...x,lines:x.seq.join('、')}))):

@@ -32,7 +32,8 @@ def _compact_query():
     if not request.query_string:
         return True
     if request.path == '/api/investigation':
-        return bool(re.fullmatch(rb'view=product&key=[a-f0-9]{64}', request.query_string))
+        return request.query_string==b'view=products' or bool(re.fullmatch(
+            rb'view=product&key=[a-f0-9]{64}', request.query_string))
     return request.path == '/api/govern' and bool(re.fullmatch(
         rb'view=(?:core|candidates&page=(?:0|[1-9][0-9]{0,7}))', request.query_string))
 

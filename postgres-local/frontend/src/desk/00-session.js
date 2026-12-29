@@ -23,16 +23,22 @@ function say(text){
   const box=dialog.open?dialog.querySelector('.error'):$('#msg');
   box.textContent=displayTerm(text);clearTimeout(timer);timer=setTimeout(()=>box.textContent='',5000);
 }
-async function api(path,data,blob=false,localOnly=false,retry=2,signal){
+async function api(path,data,blob=false,localOnly=false,retry=2,signal,background=false){
+  const done=typeof foregroundRead==='function'&&!background&&foregroundRead(path,!!data);
+  try{return await requestApi(path,data,blob,localOnly,retry,signal,background)}
+  finally{if(done)done()}
+}
+async function requestApi(path,data,blob,localOnly,retry,signal,background){
   const start=token,scope=authEpoch,project=selectedProject;
-  const res=await fetch(deskPrefix+'/api/'+path,{signal,headers:{...projectHeaders(),...(localOnly?{'X-Desk-Local-Minutes':'1'}:{}),Authorization:'Bearer '+token,...(data instanceof FormData?{}:{'Content-Type':'application/json'})},method:data?'POST':'GET',body:data instanceof FormData?data:data?JSON.stringify(data):undefined,cache:'no-store',credentials:'same-origin'});
+  const res=await fetch(deskPrefix+'/api/'+path,{signal,priority:background?'low':'auto',headers:{...projectHeaders(),...(localOnly?{'X-Desk-Local-Minutes':'1'}:{}),Authorization:'Bearer '+token,...(data instanceof FormData?{}:{'Content-Type':'application/json'})},method:data?'POST':'GET',body:data instanceof FormData?data:data?JSON.stringify(data):undefined,cache:'no-store',credentials:'same-origin'});
   if(start!==token||scope!==authEpoch) throw Error('会话已变化');
+  if((res.status===401||res.status===403)&&project===selectedProject&&typeof clearIdleReads==='function')clearIdleReads();
   const safeReplay=['upload','login','admin/login'].includes(path)&&res.headers.get('X-Desk-Retry')==='lock-rollback';
   if((!data||safeReplay)&&!blob&&retry>0&&res.status===503&&res.headers.get('Retry-After')==='1'){
     await new Promise(resolve=>setTimeout(resolve,retry===2?1000:2000));
     if(start!==token||scope!==authEpoch||project!==selectedProject)throw Error('会话已变化');
     signal?.throwIfAborted();
-    return api(path,data,blob,localOnly,retry-1,signal)
+    return requestApi(path,data,blob,localOnly,retry-1,signal,background)
   }
   if(res.status===401&&token)signIn();
   if(!res.ok)throw Error((await res.json()).error);
@@ -55,6 +61,7 @@ const entry=location.pathname.slice(deskPrefix.length);
 const adminEntry=entry==='/admin',passwordEntry=adminEntry||entry==='/local';
 let authEpoch=0;
 function resetView(){
+  clearIdleReads();
   navigationRequest?.abort();
   unmountPerson?.();unmountPerson=null;
   selectedProject='';catalog=null;revealTrials=false;

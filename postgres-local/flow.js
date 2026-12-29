@@ -300,7 +300,7 @@ return function renderSankey(h,state){
    '<div class="traceModes">'+tabs+'<span id="flowMetric"></span>'+
    (h.leads?.length?button('历史主体线索','traceLeads','link'):'')+'</div><div id="flowBody"></div>';
  const choice=$('#flowSelect'),body=$('#flowBody');
- let loading=read,loadError=false;
+ let loading=read,loadError=false,usingIdle=false;
  let redraw=()=>{},prevWidth;
  const resize=new ResizeObserver(()=>{
    if(!active()){resize.disconnect();return}
@@ -334,7 +334,7 @@ return function renderSankey(h,state){
    }
    state.mode=mode;state.product=key;
    if(read)choice.value=key;
-   if(read&&mode==='scope'&&products.some(p=>p.deferred&&(key==='all'||key===p.key))){
+   if(read&&mode==='scope'&&(usingIdle||products.some(p=>p.deferred&&(key==='all'||key===p.key)))){
      loadProducts();
      return;
    }
@@ -345,6 +345,7 @@ return function renderSankey(h,state){
      '<div>'+(missing?'<h3>合同投资范围待核对</h3>':'')+'<p>'+esc(message)+'</p>'+actions+'</div></section>';
  }
  function announce(product){
+   root.traceDeferred=loading||loadError?null:products.filter(p=>p.deferred).length;
    root.traceProduct=product||null;
    root.dispatchEvent(new CustomEvent('trace-selection',{detail:root.traceProduct}));
  }
@@ -584,6 +585,17 @@ return function renderSankey(h,state){
  // The selected clause is validated in the same guarded route as "all".
  // A late reply must not overwrite a newer selection or an unrelated view.
  let loadVersion=0,request=null;
+ function sameScope(all){
+   // Compare the authorised selector and already verified clauses. A changed
+   // version must go back through the ordinary on-demand verification route.
+   if(!Array.isArray(all?.products)||all.products.length!==products.length)return false;
+   const identity=p=>[p.key,p.file,p.name,p.plan,p.mapped,p.seqs];
+   return products.every((p,i)=>{
+     const next=all.products[i];
+     return next&&!next.deferred&&JSON.stringify(identity(p))===JSON.stringify(identity(next))&&
+       (p.deferred||p.reason===next.reason&&JSON.stringify(p.clause)===JSON.stringify(next.clause));
+   });
+ }
  async function loadProducts(){
    const version=++loadVersion;
    const pick=state.product||'first',prefetch=h.scopeRequest;
@@ -595,10 +607,25 @@ return function renderSankey(h,state){
    else announce(products.find(p=>p.key===state.product));
    if(state.mode==='scope')safeDraw();
    try{
-     const data=await (prefetch||api('trace/scope?pick='+encodeURIComponent(pick),undefined,false,false,2,request.signal));
+     const signal=request?.signal;
+     const all='trace/scope?pick=all';
+     let ready=null;
+     if(version>1&&typeof peekIdleRead==='function'){
+       ready=peekIdleRead(all);
+       if(!ready&&pick==='all'){
+         const pending=takeIdleRead(all);
+         if(pending)ready=await pending;
+         if(!active()||version!==loadVersion)return;
+       }
+     }
+     const cached=ready&&sameScope(ready);
+     const data=cached?ready:await (prefetch||api('trace/scope?pick='+encodeURIComponent(pick),undefined,false,false,2,signal));
      if(!active()||version!==loadVersion)return;
      if(!data||!Array.isArray(data.products))throw Error('期类依据加载失败');
      loading=false;products=data.products;
+     // Reconsult the page cache on every switch. Do not keep reusing a
+     // complete snapshot after its permission or revision has expired.
+     usingIdle=!!cached;
      setupChoice();
      if(state.mode==='scope'&&products.some(p=>p.deferred&&(state.product==='all'||state.product===p.key))){
        if(!prefetch&&pick===state.product)throw Error('期类依据已变化');

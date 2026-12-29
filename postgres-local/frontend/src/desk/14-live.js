@@ -28,6 +28,7 @@ async function pollBusiness(){
   if(pausePolling()||stamp!==generation)return;
   if(liveProject!==id){liveProject=id;liveRevision=''}
   if(liveRevision===rev)return;
+  if(typeof clearIdleReads==='function')clearIdleReads();
   if(holdLiveView()){
     liveNotice();
     return
@@ -40,7 +41,10 @@ async function pollBusiness(){
     if(view!=='home')liveRevision=rev;
     window.scrollTo(0,y)
   }
- }catch(e){if(!pausePolling()&&user&&selectedProject===id&&stamp===generation)say('自动刷新暂不可用，将重试')}
+ }catch(e){if(!pausePolling()&&user&&selectedProject===id&&stamp===generation){
+   if(typeof clearIdleReads==='function')clearIdleReads();
+   say('自动刷新暂不可用，将重试')
+ }}
  finally{liveBusy=false}
 }
 function keepReadingPosition(){

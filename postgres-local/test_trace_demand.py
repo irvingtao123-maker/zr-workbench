@@ -6,7 +6,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from flask import Flask, g
-from werkzeug.exceptions import BadRequest, Forbidden
+from werkzeug.exceptions import BadRequest, Forbidden, RequestEntityTooLarge
 
 import investigation
 import trace_api
@@ -118,6 +118,49 @@ class InvestigationDemand(unittest.TestCase):
             labeled=self.request(query+'&labels=1')
             self.assertEqual(labeled.pop('sources'),{'c'*64:'c.pdf'})
             self.assertEqual(old,labeled)
+
+    def test_idle_batch_is_per_product_and_reuses_the_same_queries(self):
+        batch=self.request('?view=products','lawyer')
+        self.assertEqual(len(self.db.access),7)
+        self.assertTrue(all('insert' not in q.lower() for q in self.db.access))
+        header=self.request('?view=summary')
+        self.assertEqual(batch['catalog'],header['catalog'])
+        self.assertEqual(batch['rows'],header['rows'])
+        self.assertEqual(set(batch['products']),set(header['catalog'].values()))
+        for key in header['catalog'].values():
+            self.assertEqual(batch['products'][key],self.request('?view=product&key='+key))
+        self.db.visible.remove('样例1号')
+        after=self.request('?view=products')
+        self.assertNotIn(header['catalog']['样例1号'],after['products'])
+        self.assertNotIn('样例1号',after['catalog'])
+
+    def test_idle_batch_is_bounded_and_has_no_mutating_or_free_text_variant(self):
+        with self.assertRaises(Forbidden):
+            self.request('?view=products','reader')
+        self.assertEqual(self.db.access,[])
+        with self.assertRaises(BadRequest):
+            self.request('?view=products',method='POST')
+        for suffix in ('&key=x','&view=products','&history=3','&depth=x','&sha=x'):
+            with self.assertRaises(BadRequest):
+                self.request('?view=products'+suffix)
+        self.db.visible=['样例'+str(i) for i in range(17)]
+        with self.assertRaises(RequestEntityTooLarge):
+            self.request('?view=products')
+        self.assertFalse(any('research_run' in q for q in self.db.access))
+
+    def test_idle_batch_cannot_mix_sources_or_inherit_pending_results(self):
+        catalog={'A':'a','B':'b'}
+        runs,results,previous=investigation.split_runs([
+            dict(product='A',n=1,status='排队中',result=None),
+            dict(product='A',n=2,status='完成',result=None),
+            dict(product='B',n=1,status='完成',result={'first':[{'sha':'b'*64}]})])
+        batch=investigation.product_batch(catalog,dict(book={},runs=runs,results=results,
+            previous=previous,depth=[],entity='',sources={'b'*64:'B.pdf'}))
+        self.assertEqual(batch['a']['sources'],{})
+        self.assertEqual(batch['a']['results'],{})
+        self.assertEqual(batch['a']['previous'],previous)
+        self.assertEqual(batch['b']['previous'],[])
+        self.assertEqual(batch['b']['sources'],{'b'*64:'B.pdf'})
 
 
 class ScopeDemand(unittest.TestCase):

@@ -270,6 +270,31 @@ function bindResearch(data){
  // One authoritative contract/tranche selector drives the chart, evidence and investigation.
  let selected=null,scope=null,past=null;
  const index=data.research.catalog?data.research:null;
+ const stamp=generation,batchPath='investigation?view=products';
+ let scheduled=false;
+ function prepareOtherSelections(){
+   if(scheduled||!index||typeof queueIdleRead!=='function'||stamp!==generation||
+      !root.isConnected||graph.traceDeferred==null||!canReadFile()||
+      (selected&&data.research===index))return;
+   scheduled=true;
+   const count=Object.keys(index.catalog).length;
+   if(graph.traceDeferred>0&&graph.traceDeferred<=64)queueIdleRead('trace/scope?pick=all');
+   if(count>1&&count<=16)queueIdleRead(batchPath);
+ }
+ function readyProduct(key){
+   // Never wait for all investigations to finish when the user wants one.
+   const batch=typeof peekIdleRead==='function'&&peekIdleRead(batchPath);
+   if(!batch?.catalog||!batch.products||!Object.hasOwn(batch.products,key)||
+      JSON.stringify(batch.rows)!==JSON.stringify(index.rows))return null;
+   const names=Object.keys(index.catalog);
+   if(names.length!==Object.keys(batch.catalog).length||
+      names.some(name=>!Object.hasOwn(batch.catalog,name)||batch.catalog[name]!==index.catalog[name]))return null;
+   const item=batch.products[key];
+   if(item?.key!==key||!Array.isArray(item.runs)||!item.book||!item.results||!item.sources||
+      item.runs.some(r=>r.product!==selected||['排队中','调查中'].includes(r.status)))return null;
+   // The depth dialog may extend the source labels for this view.
+   return {...item,sources:{...item.sources}};
+ }
  let detailRequest=null,unavailable=false;
  async function readSelection(signal){
    if(!index)return api('investigation');
@@ -285,7 +310,9 @@ function bindResearch(data){
      try{result=await pending.result}finally{signal?.removeEventListener('abort',pending.cancel)}
    }else{
      pending?.cancel();
-     result=await api('investigation?view=product&key='+encodeURIComponent(key),undefined,false,false,2,signal);
+     // Refreshes after an explicit investigation and polling always read live.
+     result=(signal&&readyProduct(key))||
+       await api('investigation?view=product&key='+encodeURIComponent(key),undefined,false,false,2,signal);
    }
    if(result.key!==key)throw Error('产品已更新，请刷新重试');
    return {...index,...result};
@@ -306,6 +333,7 @@ function bindResearch(data){
      if(detailRequest===request)detailRequest=null;
    }
    draw();
+   prepareOtherSelections();
  }
  function select(item){
    const changed=scope?.key!==item?.key;
@@ -323,6 +351,7 @@ function bindResearch(data){
      firstSelection=null;
    }
    draw();
+   prepareOtherSelections();
  }
  graph.addEventListener('trace-selection',e=>select(e.detail));
  graph.after(root);

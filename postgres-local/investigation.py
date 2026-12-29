@@ -246,6 +246,20 @@ def selected_book(book,product):
                   if any(compact(item['values'][0]) in text for text in leads)]
     return out
 
+def product_batch(catalog,detail):
+    """Reproduce each single-product projection using one authorised database read."""
+    batch={}
+    for product,key in catalog.items():
+        results={product:detail['results'][product]} if product in detail['results'] else {}
+        refs=set(cited_hashes(results))
+        batch[key]=dict(key=key,entity=detail['entity'],results=results,
+            book=selected_book(detail['book'],product),
+            runs=[r for r in detail['runs'] if r['product']==product],
+            previous=[r for r in detail['previous'] if r['product']==product],
+            depth=[dict(r,products=[product]) for r in detail['depth'] if product in r['products']],
+            sources={sha:detail['sources'][sha] for sha in refs if sha in detail['sources']})
+    return batch
+
 def api(cloud=False):
     if g.user['level'] not in ('admin','operator') and not g.get('team_work'):abort(403)
     if cloud and not hasattr(g,'shadow'):
@@ -265,19 +279,24 @@ def api(cloud=False):
     def ledger():
         return c.execute("select count(*) lines,sum(principal)::text principal,sum(amount)::text amount from zr.line where project_id=%s",(g.p,)).fetchone()
     view=request.args.get('view')
-    if view in ('summary','product'):
-        expected={'view'} if view=='summary' else {'view','key'}
+    if view in ('summary','product','products'):
+        expected={'view','key'} if view=='product' else {'view'}
         if (request.method!='GET' or set(request.args)!=expected
                or any(len(request.args.getlist(k))!=1 for k in expected)):abort(400)
         # Keys keep product names out of access logs. Always re-evaluate the
         # visible set above; neither the key nor an earlier run grants access.
         catalog={p:hashlib.sha256(p.encode()).hexdigest() for p in visible}
         if view=='summary':return dict(rows=official,ledger=ledger(),catalog=catalog,runs=[])
-        key=request.args['key']
-        if not re.fullmatch('[0-9a-f]{64}',key):abort(400)
-        selected=[name for name,k in catalog.items() if k==key]
-        if len(selected)!=1:abort(403)
-        visible=set(selected)
+        if view=='products':
+            # Larger projects keep the per-product path. Never accept a
+            # caller-provided list of names for speculative reads.
+            if len(catalog)>16:abort(413)
+        else:
+            key=request.args['key']
+            if not re.fullmatch('[0-9a-f]{64}',key):abort(400)
+            selected=[name for name,k in catalog.items() if k==key]
+            if len(selected)!=1:abort(403)
+            visible=set(selected)
     if request.method=='POST':
         s=g.body.get('product')
         if not isinstance(s,str):abort(400)
@@ -343,7 +362,7 @@ def api(cloud=False):
           case when n=1 then array(select jsonb_object_keys(result->'depth')) end plans
         from ranked where n<=6 order by product,n""",(list(visible),))
     runs,results,previous=split_runs(recent)
-    sources=(source_labels(c,results) if view=='product' else
+    sources=(source_labels(c,results) if view in ('product','products') else
              {r['sha']:os.path.basename(r['title']) for r in c.execute('select sha,title from desk.research_source')})
     entity=c.execute("select payload->>'summary' as summary from desk.research_archive where section='主体核查'").fetchone()
     depth=c.execute("""select a.plan,array_agg(distinct l.product) as products,
@@ -351,6 +370,7 @@ def api(cloud=False):
         join desk.asset_link l using(plan) where l.product=any(%s::text[]) group by a.plan order by a.plan""",(list(visible),)).fetchall()
     detail=dict(depth=depth,book=book,runs=runs,previous=previous,results=results,sources=sources,entity=entity['summary'] if entity else '')
     if view=='product':return dict(detail,key=key)
+    if view=='products':return dict(rows=official,catalog=catalog,products=product_batch(catalog,detail))
     return dict(detail,rows=official,ledger=ledger())
 
 

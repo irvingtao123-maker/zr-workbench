@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 
 const source=readFileSync(new URL('../../practice.js',import.meta.url),'utf8');
-function desk(){
+function desk(extra={}){
   const dialog=new EventTarget(),main={},requests=[];
   dialog.close=()=>{dialog.open=false;dialog.dispatchEvent(new Event('close'))};
   dialog.querySelector=selector=>{
@@ -25,6 +25,7 @@ function desk(){
       requests.push({path,signal,...pending});
       return pending.promise;
     }};
+  Object.assign(ctx,extra);
   runInNewContext(source,ctx);
   ctx.summary={quality:{},body:{metrics:[],collections:{}},digest:'displayed',snapshots:[]};
   ctx.renderBoard(ctx.summary);
@@ -33,6 +34,39 @@ function desk(){
 
 const details={digest:'displayed',body:{products:[{seq:['3','5']}],contributions:[
   {key:'L3',source:'sample-source',amount:'102.10'}]}};
+
+test('idle details are verified before either dialog and never freeze or submit',async()=>{
+  const paths=[];
+  for(const action of ['bizLines','bizProduct']){
+    const {ctx,dialog,requests}=desk({queueIdleRead:p=>paths.push(p),
+      takeIdleRead:p=>p==='board?view=details'?Promise.resolve(details):null});
+    assert.equal(dialog.open,undefined);
+    await ctx.practiceAction(action);
+    assert.match(dialog.pending.outerHTML,action==='bizLines'?/sample-source/:/3、5/);
+    assert.equal(requests.length,0);
+  }
+  assert.deepEqual(paths,['board?view=details','board?view=details']);
+});
+
+test('a dismissed dialog never reissues a failed prefetch and a changed digest is refused',async()=>{
+  const pending=Promise.withResolvers();
+  const {ctx,dialog,requests}=desk({takeIdleRead:()=>pending.promise});
+  const opening=ctx.practiceAction('bizProduct');
+  dialog.close();
+  pending.resolve(null);
+  await opening;
+  assert.equal(requests.length,0);
+  ctx.takeIdleRead=()=>Promise.resolve({...details,digest:'other'});
+  await ctx.practiceAction('bizLines');
+  assert.equal(dialog.pending.role,'alert');
+  assert.equal(dialog.pending.outerHTML,undefined);
+  ctx.takeIdleRead=()=>Promise.resolve(null);
+  const next=ctx.practiceAction('bizLines');
+  await new Promise(resolve=>setImmediate(resolve));
+  requests[0].resolve(details);
+  await next;
+  assert.match(dialog.pending.outerHTML,/sample-source/);
+});
 
 test('both statement dialogs share a single verified projection on first use',async()=>{
   const {ctx,dialog,main,requests}=desk();

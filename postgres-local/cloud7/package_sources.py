@@ -8,7 +8,7 @@ UI = ('entry.css','entry.js','desk.html', 'desk.js', 'cloud.js', 'desk.css', 'fl
 GENERATED = ('desk.js','cloud.js')
 FRONTEND = tuple('frontend/src/'+name for name in """
 archive-plan.ts archive.ts cloud/00-queue.js cloud/01-detail.js cloud/02-actions.js
-desk/00-session.js desk/01-navigation.js desk/02-milestones.js desk/03-claims-ledger.js
+desk/00-session.js desk/00a-idle.js desk/01-navigation.js desk/02-milestones.js desk/03-claims-ledger.js
 desk/04-follow.js desk/05-lists-reviews.js desk/06-actions.js desk/07-archives.js
 desk/08-verification.js desk/09-trace.js desk/10-cloud.js desk/11-amounts.js
 desk/12-entry-filing.js desk/13-origins.js desk/14-live.js""".split())
@@ -18,7 +18,7 @@ model.py runner.py minute_client.py smoke.py parity.py replay.py
 ops.sh pool.sh activate.sh release.sh stage.sh revert.sh model.sh""".split())
 NODE_TESTS = tuple('frontend/test/'+name+'.test.mjs' for name in
                    ('plan','archive-delivery','follow-work','trace-pick','review-routing','record-correction','trace-lifecycle','navigation',
-                    'govern-demand','board-demand','trace-demand'))
+                    'govern-demand','board-demand','trace-demand','idle'))
 BUILD = ('frontend/build.mjs', 'frontend/package.json', 'frontend/package-lock.json',
          'frontend/tsconfig.json')
 # Files in COMMON must survive the release build byte for byte. Business logic has no overlay.

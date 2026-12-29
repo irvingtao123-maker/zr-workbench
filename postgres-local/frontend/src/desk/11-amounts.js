@@ -214,19 +214,51 @@ function governEndpoint(){
  if(govMode==='候选组'&&!govQ.trim())return 'govern?view=candidates&page='+govPage;
  return ['申报','总额','去账','季末运用'].includes(govMode)?'govern?view=core':'govern';
 }
+// A projected page must not outlive the read which authorised it. Do not
+// retain the full source behind a single page just to compare identities.
+const governOrigins=new WeakMap();
+function governCurrent(h){
+ const origin=governOrigins.get(h);
+ return !origin||origin.source.has(peekIdleRead(origin.path));
+}
+// Keep only the visible page in govData. Other pages stay in the short-lived
+// read cache until the user explicitly requests a global search or filter.
+function governPage(full,page){
+ const candidates=full.facts.filter(x=>x.kind==='候选组');
+ const index=Math.min(page,Math.max(0,Math.ceil(candidates.length/25)-1));
+ return {core:true,metrics:full.metrics,advice:full.advice,
+   candidatePage:index,candidateTotal:candidates.length,
+   facts:full.facts.filter(x=>x.kind!=='候选组').concat(candidates.slice(index*25,index*25+25))};
+}
 async function requestGovernRange(mode,page,q,typing=false){
  const h=govData,filter=$('#govFilter'),search=$('#govSearch');
  const previous=[govMode,govPage,govQ];
  govMode=mode;govPage=page;govQ=q;search.value=q;
- if(!h.core||governEndpoint()==='govern?view=core')return govList();
+ const path=governEndpoint(),valid=governCurrent(h);
+ if(valid&&(!h.core||path==='govern?view=core'))return govList();
  // Navigation discards responses superseded by a different project or page.
  // Keep the search field editable while loading all candidates. Repeated input
  // updates the local query without sending the search text or another request.
  filter.disabled=true;
- search.disabled=!typing;
+ search.disabled=!typing||path.startsWith('govern?view=candidates');
  $('#govResults').innerHTML='<p role="status">正在载入跨文档金额依据…</p>';
  try{
-   await nav('govern');
+   let data=null;
+   if(valid&&typeof takeIdleRead==='function'){
+     const view=generation;
+     // Prefer the most recent complete snapshot, then an in-flight exact page.
+     const ready=peekIdleRead('govern');
+     const pending=!ready&&(takeIdleRead(path)||(path!=='govern'&&takeIdleRead('govern')));
+     data=ready||(pending&&await pending);
+     if(view!==generation||current!=='govern'||govData!==h)return;
+   }
+   // New identity even when reselecting a cached first page. The identity
+   // also guards failed ranges and outstanding detail dialogs below.
+   if(data){
+     const shown=path!=='govern'&&!data.core?governPage(data,page):{...data};
+     governOrigins.set(shown,{path:data.core?path:'govern',source:new WeakSet([data])});
+     renderGovern(shown,true);
+   }else await nav('govern');
    if(typing&&current==='govern'&&govData!==h)$('#govSearch')?.focus?.();
  }catch(e){
    if(govData===h&&current==='govern')say(e.message||'金额依据未能载入，请重试');
@@ -235,17 +267,19 @@ async function requestGovernRange(mode,page,q,typing=false){
      [govMode,govPage,govQ]=previous;
      filter.value=govMode;search.value=govQ;
      filter.disabled=search.disabled=false;
-     govList();
+     if(governCurrent(h))govList();
+     else $('#govResults').innerHTML='<p role="alert">金额依据需重新载入，请刷新金额核对。</p>';
    }
  }
 }
 function governAnalysis(h){
  return '已分析 '+h.modelCount+' / '+h.groupCount+' 组，自动建议仅供核对。';
 }
-function renderGovern(h){
+function renderGovern(h,fromIdle=false){
  govData=h;
  const modes=['申报','总额','去账','季末运用','收付与回款线索','候选组','跨文档','产品及金额相符','底稿以外匹配','仅底稿匹配','缺单位或金额','背景或条款','重复出处','冲突与提示','送审','通过','已判读','待判读'];
- $('main').innerHTML=pageHead('govern',button('刷新','nav','','govern'))+
+ const back=fromIdle&&$('.returnReview')?button('‹ 返回复核清单','nav','link returnReview','review'):'';
+ $('main').innerHTML=pageHead('govern',back+button('刷新','nav','','govern'))+
  '<details class="card compact" id="govMetrics"><summary>金额汇总与计算口径</summary><div class="auditGrid">'+h.metrics.map(m=>'<article><small>'+esc(m.name)+'　'+m.count+' / '+m.expected+'</small><b>'+esc(m.amount==null?'待核齐':money(m.amount))+'</b></article>').join('')+'</div>'+
  '<p>正文、表一、表二分别列示。律师逐笔复核后再汇总采用额。<span id="govAnalysis">'+(h.core?'':esc(governAnalysis(h)))+'</span></p></details>'+
  '<section class="card"><div class="row listTools"><select id="govFilter" aria-label="核对范围">'+modes.map(t=>'<option value="'+t+'">'+(t==='申报'?'逐笔申报':displayTerm(t))+'</option>').join('')+'</select>'+
@@ -258,7 +292,14 @@ function renderGovern(h){
      loading=true;
      analysis.textContent='正在统计判读结果…';
      try{
-       const counts=await api('govern?view=counts');
+       const pending=typeof takeIdleRead==='function'&&takeIdleRead('govern');
+       let counts;
+       if(pending){
+         const view=generation;
+         counts=await pending;
+         if(view!==generation||govData!==h||current!=='govern')return;
+       }
+       if(!counts)counts=await api('govern?view=counts');
        if(govData===h&&current==='govern'){
          analysis.textContent=governAnalysis(counts);
          metrics.ontoggle=null;
@@ -273,10 +314,16 @@ function renderGovern(h){
  search.oninput=e=>{
    const value=e.target.value;
    if(filter.disabled){if(!search.disabled)govQ=value;return}
-   if(h.core&&govMode==='候选组'&&value.trim())return requestGovernRange(govMode,0,value,true);
+   if(!governCurrent(h)||h.core&&govMode==='候选组'&&value.trim())return requestGovernRange(govMode,0,value,true);
    govPage=govMode==='候选组'&&h.core?h.candidatePage:0;govQ=value;govList()
  };
- govList()
+ govList();
+ if(h.core&&!fromIdle&&typeof queueIdleRead==='function'){
+   // A single compressed list supplies every later page, search and count.
+   // Fetching each page separately would rebuild all source groups each time.
+   if(!Number.isInteger(h.candidatePage))queueIdleRead('govern?view=candidates&page=0');
+   queueIdleRead('govern');
+ }
 }
 function govList(){
  const q=govQ.trim().toLowerCase();
@@ -302,7 +349,7 @@ function govList(){
 async function govAction(a,id){
  if(a==='govPrev'||a==='govNext'){
    const next=govPage+(a==='govPrev'?-1:1);
-   if(govMode==='候选组'&&govData.core)return requestGovernRange(govMode,next,govQ);
+   if(!governCurrent(govData)||govMode==='候选组'&&govData.core)return requestGovernRange(govMode,next,govQ);
    govPage=next;return govList();
  }
  const visible=govData,h=await api('govern/'+id);
