@@ -14,7 +14,7 @@ function element(id){
 function desk(level='operator'){
   const calls=[],renders=[],main=element('main'),status=element('progress');
   const buttons=['home','claims','checks','valuation','trace','review','tasks'].map(element);
-  const ctx={AbortController,selectedProject:'',current:'tasks',token:'test',generation:0,
+  const ctx={AbortController,filters:new Map(),selectedProject:'',current:'tasks',token:'test',generation:0,
     user:{level,teamWork:level!=='reader'},catalog:{primaryAutomation:true},casePages:{valuation:[]},
     passwordEntry:false,shell(){},views:{shares:[]},canVisit:key=>level!=='reader'||key!=='review',
     projectTitle:key=>key,sectionOf:key=>key,canReadFile:()=>level!=='reader',
@@ -171,4 +171,24 @@ test('cancelled GETs do not replay a busy response and a real 401 still signs ou
   assert.equal(count,1);
   await assert.rejects(ctx.api('home'),/expired/);
   assert.equal(expired,true);
+});
+
+test('contract, tasks and research use released slots without waiting for payment proofs',async()=>{
+  const {ctx,calls,paths,resolve}=desk();
+  const nav=ctx.nav('trace');
+  ctx.researchProduct=()=> 'sample';
+  calls[1].resolve({rows:[{product:'sample'}]});
+  calls[2].resolve({catalog:{sample:'k'},rows:[]});
+  await tick();
+  assert.deepEqual(paths().slice(3),['trace/scope?pick=primary','list/tasks?area=trace']);
+  calls[3].resolve({products:[{key:'primary',plan:'sample'}]});
+  resolve(calls[4]);
+  await tick();
+  assert.deepEqual(paths().slice(5).sort(),['incoming?view=trace','investigation?view=product&key=k']);
+  assert.equal(ctx.current,'tasks');
+  calls.slice(5).forEach(resolve);
+  resolve(calls[0]);
+  await nav;
+  assert.equal(ctx.current,'trace');
+  assert.equal(calls.length,7);
 });

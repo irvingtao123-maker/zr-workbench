@@ -51,21 +51,59 @@ test('core preserves pagination, lookup beyond the first page and primary ranges
   assert.equal(calls.length,0);
 });
 
-test('first cross-document filter retrieves one full set for subsequent searches and ranges',async()=>{
+function page(full,index){
+  const rows=full.facts.filter(x=>x.kind==='候选组');
+  return {core:true,metrics:[],candidatePage:index,candidateTotal:rows.length,
+    facts:[...full.facts.filter(x=>x.kind!=='候选组'),...rows.slice(index*25,index*25+25)]};
+}
+
+test('unfiltered candidates use precise page ranges, with no double slicing and recovery on failure',async()=>{
+  const {ctx,ui,calls,full,change,results}=desk();
+  const first=change('候选组');
+  assert.equal(calls[0].path,'govern?view=candidates&page=0');
+  calls[0].resolve(page(full,0));
+  await first;
+  assert.match(results(),/55 条 · 1 \/ 3.*C0.*C24$/);
+  const next=ctx.govAction('govNext');
+  assert.equal(calls[1].path,'govern?view=candidates&page=1');
+  calls[1].resolve(page(full,1));
+  await next;
+  assert.match(results(),/55 条 · 2 \/ 3.*C25.*C49$/);
+  const failed=ctx.govAction('govNext');
+  calls[2].reject(Error('offline'));
+  await failed;
+  assert.match(results(),/55 条 · 2 \/ 3.*C25.*C49$/);
+  assert.equal(ui['#govSearch'].disabled,false);
+  const last=ctx.govAction('govNext');
+  calls[3].resolve(page(full,2));
+  await last;
+  assert.match(results(),/55 条 · 3 \/ 3.*C50.*C54$/);
+  assert.doesNotMatch(results(),/下一页/);
+  await change('申报');
+  assert.match(results(),/30 条 · 1 \/ 2/);
+  assert.equal(calls.length,4);
+});
+
+test('search switches once to global candidates while typing stays local',async()=>{
   const {ctx,ui,calls,full,change,results}=desk();
   const request=change('候选组');
   assert.match(results(),/正在载入/);
   assert.equal(ui['#govSearch'].disabled,true);
-  assert.equal(calls[0].path,'govern');
-  calls[0].resolve(full);
+  assert.equal(calls[0].path,'govern?view=candidates&page=0');
+  calls[0].resolve(page(full,0));
   await request;
   assert.match(results(),/55 条 · 1 \/ 3/);
+  const query=ui['#govSearch'].oninput({target:{value:'#'}});
   ui['#govSearch'].oninput({target:{value:'#54'}});
+  assert.equal(calls[1].path,'govern');
+  assert.equal(ui['#govSearch'].disabled,false);
+  calls[1].resolve(full);
+  await query;
   assert.match(results(),/1 条 · 1 \/ 1.*C54$/);
   await change('待判读');
   await change('申报');
   assert.match(results(),/30 条 · 1 \/ 2/);
-  assert.equal(calls.length,1);
+  assert.equal(calls.length,2);
   assert.equal(ctx.governEndpoint(),'govern?view=core');
 });
 

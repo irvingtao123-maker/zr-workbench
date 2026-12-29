@@ -167,3 +167,12 @@ class ScopeDemand(unittest.TestCase):
         self.assertIn('pg_advisory_xact_lock_shared',calls[-1])
         self.assertEqual(client.get('/api/trace/scope?pick=first&pick=all').status_code,400)
         self.assertEqual(client.get('/api/trace/scope?pick=all').json,{'products':[]})
+        primary=uuid4()
+        with patch('trace_data.mapped_series',return_value=[{'id':primary}]), \
+             patch('trace_data.trace_index',return_value={}), \
+             patch('trace_scope.scope_products',return_value=[]) as get:
+            self.assertEqual(client.get('/api/trace/scope?pick=primary').status_code,200)
+            self.assertEqual(get.call_args.kwargs['pick'],str(primary))
+            level='reader'
+            self.assertEqual(client.get('/api/trace/scope?pick=primary').status_code,403)
+            self.assertEqual(get.call_count,1)

@@ -211,7 +211,33 @@ async function centerAction(a,id){
 // All pages for these ranges share the same compact, authorized projection.
 // Cross-document filters need all candidates to preserve global search semantics.
 function governEndpoint(){
+ if(govMode==='候选组'&&!govQ.trim())return 'govern?view=candidates&page='+govPage;
  return ['申报','总额','去账','季末运用'].includes(govMode)?'govern?view=core':'govern';
+}
+async function requestGovernRange(mode,page,q,typing=false){
+ const h=govData,filter=$('#govFilter'),search=$('#govSearch');
+ const previous=[govMode,govPage,govQ];
+ govMode=mode;govPage=page;govQ=q;search.value=q;
+ if(!h.core||governEndpoint()==='govern?view=core')return govList();
+ // Navigation discards responses superseded by a different project or page.
+ // Keep the search field editable while loading all candidates. Repeated input
+ // updates the local query without sending the search text or another request.
+ filter.disabled=true;
+ search.disabled=!typing;
+ $('#govResults').innerHTML='<p role="status">正在载入跨文档金额依据…</p>';
+ try{
+   await nav('govern');
+   if(typing&&current==='govern'&&govData!==h)$('#govSearch')?.focus?.();
+ }catch(e){
+   if(govData===h&&current==='govern')say(e.message||'金额依据未能载入，请重试');
+ }finally{
+   if(govData===h&&current==='govern'){
+     [govMode,govPage,govQ]=previous;
+     filter.value=govMode;search.value=govQ;
+     filter.disabled=search.disabled=false;
+     govList();
+   }
+ }
 }
 function governAnalysis(h){
  return '已分析 '+h.modelCount+' / '+h.groupCount+' 组，自动建议仅供核对。';
@@ -243,28 +269,14 @@ function renderGovern(h){
    };
  }
  filter.value=govMode;
- filter.onchange=async()=>{
-   const previous=[govMode,govPage,govQ];
-   govMode=filter.value;govPage=0;govQ='';search.value='';
-   if(!h.core||governEndpoint()!=='govern')return govList();
-   // Reuse navigation cancellation, authentication and error handling. Never
-   // report an empty range while its candidate data is still outstanding.
-   filter.disabled=search.disabled=true;
-   $('#govResults').innerHTML='<p role="status">正在载入跨文档金额依据…</p>';
-   try{
-     await nav('govern');
-   }catch(e){
-     if(govData===h&&current==='govern')say(e.message||'金额依据未能载入，请重试');
-   }finally{
-     if(govData===h&&current==='govern'){
-       [govMode,govPage,govQ]=previous;
-       filter.value=govMode;search.value=govQ;
-       filter.disabled=search.disabled=false;
-       govList();
-     }
-   }
+ filter.onchange=()=>requestGovernRange(filter.value,0,'');
+ search.oninput=e=>{
+   const value=e.target.value;
+   if(filter.disabled){if(!search.disabled)govQ=value;return}
+   if(h.core&&govMode==='候选组'&&value.trim())return requestGovernRange(govMode,0,value,true);
+   govPage=govMode==='候选组'&&h.core?h.candidatePage:0;govQ=value;govList()
  };
- search.oninput=e=>{govPage=0;govQ=e.target.value;govList()};govList()
+ govList()
 }
 function govList(){
  const q=govQ.trim().toLowerCase();
@@ -272,9 +284,11 @@ function govList(){
  const rows=govData.facts.filter(r=>((govMode==='收付与回款线索'&&r.modelCaution)||(govMode==='已判读'&&r.judgement)||(govMode==='待判读'&&r.kind==='候选组'&&!r.judgement)||(govMode==='底稿以外匹配'&&r.sourceRole&&r.sourceRole!=='计算底稿')||(govMode==='仅底稿匹配'&&r.sourceRole==='计算底稿')||govMode===r.kind||govMode===r.association||(govMode==='跨文档'&&r.peers>0)||govMode===r.state||(govMode==='重复出处'&&r.flags.includes('同内容多出处'))||(govMode==='冲突与提示'&&r.flags.length))&&
  (line?(r.kind==='候选组'?r.proposals?.includes(Number(line[1])):['L'+line[1],'P'+line[1]].includes(r.key)):
  [r.label,r.kind,r.flags,r.amount,r.state,r.association,r.judgement,r.risk,r.modelCaution,r.verification,r.sourceRole,r.sourceUse,r.proposals?.map(n=>'#'+n)].join(' ').toLowerCase().includes(q)));
- const max=Math.max(0,Math.ceil(rows.length/25)-1);govPage=Math.min(govPage,max);
+ const paged=govMode==='候选组'&&Number.isInteger(govData.candidatePage);
+ const total=paged?govData.candidateTotal:rows.length,max=Math.max(0,Math.ceil(total/25)-1);
+ govPage=paged?govData.candidatePage:Math.min(govPage,max);
  const summary=govMode==='收付与回款线索'?'<p class="note">收付线索 '+rows.length+' 组，含 '+rows.filter(r=>r.amount==null).length+' 组金额或单位未明。先核原件与收付方向，同额、诉状陈述及目录均不能单独证明到账。</p>':['产品及金额相符','底稿以外匹配','仅底稿匹配'].includes(govMode)?'<p class="note">当前 '+rows.length+' 组，涉及 '+new Set(rows.flatMap(r=>r.proposals)).size+' 笔申报。其中计算底稿 '+rows.filter(r=>r.sourceRole==='计算底稿').length+' 组，仅用于核账。其他材料按文首辨识。目录和诉状不证明付款，须回查银行原件。</p>':'';
- const pageRows=rows.slice(govPage*25,govPage*25+25);
+ const pageRows=paged?rows:rows.slice(govPage*25,govPage*25+25);
  const columns=['title 业务对象','amount 来源值','state 核对状态','flags 核对事项','files 来源文件',
     'sourceRole 匹配来源','sourceUse 上下文初筛','association 关联情况','judgement 自动分析',
     'risk 风险提示','verification 复核建议','peers 其他位置','choice 处理口径','chosen 采用值']
@@ -282,11 +296,15 @@ function govList(){
      const v=x[field.split(' ')[0]];
      return Array.isArray(v)?v.length>0:v!=null&&v!=='';
    })).join('|');
- $('#govResults').innerHTML=summary+'<div class="row pager"><small>'+rows.length+' 条 · '+(govPage+1)+' / '+(max+1)+'</small><div>'+(govPage?button('上一页','govPrev'):'')+(govPage<max?button('下一页','govNext'):'')+'</div></div>'+
+ $('#govResults').innerHTML=summary+'<div class="row pager"><small>'+total+' 条 · '+(govPage+1)+' / '+(max+1)+'</small><div>'+(govPage?button('上一页','govPrev'):'')+(govPage<max?button('下一页','govNext'):'')+'</div></div>'+
  table(columns,pageRows.map(x=>({...x,title:x.label,flags:x.flags.join(' · ')})),r=>button('证据与处理','govDetail','link',r.key))
 }
 async function govAction(a,id){
- if(a==='govPrev'||a==='govNext'){govPage+=a==='govPrev'?-1:1;return govList()}
+ if(a==='govPrev'||a==='govNext'){
+   const next=govPage+(a==='govPrev'?-1:1);
+   if(govMode==='候选组'&&govData.core)return requestGovernRange(govMode,next,govQ);
+   govPage=next;return govList();
+ }
  const visible=govData,h=await api('govern/'+id);
  if(current!=='govern'||govData!==visible)return;
  if(dialog.open)dialog.close();

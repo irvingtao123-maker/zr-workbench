@@ -554,12 +554,13 @@ def install(app,one,rows,guard,field,audit,content):
     def board():
         guard('admin','operator','lawyer')
         view=request.args.get('view')
-        result=summary(core=view in ('summary','lines','products'))
+        result=summary(core=view in ('summary','lines','products','details'))
         stamp=digest(result)
-        if view=='lines':
+        if view in ('lines','details'):
             fields=('key','label','source','amount','state','chosen','rev')
-            return dict(digest=stamp,body=dict(contributions=[
-                {k:x[k] for k in fields} for x in result['contributions']]))
+            body=dict(contributions=[{k:x[k] for k in fields} for x in result['contributions']])
+            if view=='details':body['products']=result['products']
+            return dict(digest=stamp,body=body)
         if view=='products':
             return dict(digest=stamp,body=dict(products=result['products']))
         if view=='summary':

@@ -1,5 +1,5 @@
 """Original investment-scope evidence. No payment or allocation is inferred from a clause."""
-from collections import defaultdict
+from collections import Counter,defaultdict
 import io,re
 
 import pypdfium2 as pdf
@@ -91,7 +91,7 @@ def page_text(doc, page):
         pg.close()
 
 
-def read_clause(row, content):
+def read_clause(row, content, *, pages=None):
     locator = re.fullmatch(r'(?:PDF\s*([1-9]\d{0,4})|第\s*([1-9]\d{0,4})\s*页)',row['locator'],re.I)
     if not locator:
         return None,'请核对投资范围所在的原件页码'
@@ -102,11 +102,25 @@ def read_clause(row, content):
             if (not meta['filename'].lower().endswith('.pdf') or meta['sha256']!=row['sha256']
                     or row['digest'] not in (None,row['sha256'])):
                 return None,'请核对文件格式及原件版本'
-            with PDF_LOCK, pdf.PdfDocument(fp) as doc:
-                kind = cover_scope(page_text(doc,1),row['raw_label'],row['plan'])
+            # content() must still authorize and verify every file read. Only
+            # the extracted strings can be shared inside this one selector.
+            key=(row['file'],row['sha256'],row['edition'],page)
+            pair=pages.get(key) if pages is not None else None
+            if pair is None:
+                with PDF_LOCK, pdf.PdfDocument(fp) as doc:
+                    cover=page_text(doc,1)
+                    kind=cover_scope(cover,row['raw_label'],row['plan'])
+                    if not kind:
+                        return None,'原件封面的产品或期类尚未核实'
+                    excerpt=(cover if page==1 else page_text(doc,page) if page<=len(doc) else '')
+            else:
+                cover,excerpt=pair
+                kind=cover_scope(cover,row['raw_label'],row['plan'])
                 if not kind:
                     return None,'原件封面的产品或期类尚未核实'
-                quote = scope_quote(page_text(doc,page)) if page<=len(doc) else None
+            quote=scope_quote(excerpt) if excerpt else None
+            if pages is not None and pair is None and quote:
+                pages[key]=(cover,excerpt)
     except HTTPException as exc:
         if exc.code not in (404,409):
             raise
@@ -166,12 +180,14 @@ def draft_clause(row,content):
                     hits={}
                     for n in numbers:
                         if not 1<=n<=len(doc):continue
-                        q=scope_quote(page_text(doc,n))
+                        q=scope_quote(cover if n==1 else page_text(doc,n))
                         if q:hits.setdefault(q,n)
                         if len(hits)>1:break
                     return hits
                 hits=scan(candidates)
-                if not hits:hits=scan(range(1,min(200,len(doc))+1))
+                if not hits:
+                    checked=set(candidates)
+                    hits=scan(n for n in range(1,min(200,len(doc))+1) if n not in checked)
     except HTTPException as exc:
         if exc.code not in (404,409):raise
         return None,'未能核实原件及版次'
@@ -206,6 +222,8 @@ def scope_products(rows,content,project,only=None,*,pick=None):
         if deferred(product['key']):product['deferred']=True
         else:product['clause'],product['reason']=draft_clause(row,content)
         result.append(product)
+    pages={}
+    occurrences=Counter(s['file'] for group in groups.values() for s in group if s['file'])
     for key,sources in groups.items():
         row = sources[0]
         product = dict(key=str(key),name=row['raw_label'],plan=row['plan'],seqs=row['seqs'],clause=None)
@@ -219,7 +237,11 @@ def scope_products(rows,content,project,only=None,*,pick=None):
         elif len(current)>1:
             product['reason'] = '存在多条不同的投资范围引证，请核准适用版本'
         else:
-            product['clause'],product['reason'] = read_clause(current[0],content)
+            source=current[0]
+            if occurrences[source['file']]>1:
+                product['clause'],product['reason']=read_clause(source,content,pages=pages)
+            else:
+                product['clause'],product['reason']=read_clause(source,content)
         result.append(product)
     return result
 

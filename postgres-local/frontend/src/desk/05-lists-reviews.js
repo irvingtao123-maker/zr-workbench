@@ -128,24 +128,50 @@ async function renderNavigation(key,fromReview,automatic,signal){
   const extras=()=>Promise.allSettled([
     incoming?read('incoming?view='+key):null,routed?read('list/tasks?area='+key):null
   ]);
+  const source=origin?read('origins'):null;
+  const catalogRequest=research?read('investigation?view=summary'):null;
+  const state=trace&&canReadFile()?filters.get('traceView'):null;
+  const staged=trace&&research&&origin&&incoming&&routed&&!state?.investigation;
+  let scopeRequest,selection,headers;
+  if(staged){
+    // Run three lanes. The primary payment verification keeps its own slot.
+    // As each independent input finishes, reuse its slot for a dependent read.
+    const pick=state?.product||'primary';
+    const next=path=>stale()?null:read(path);
+    scopeRequest=source.then(()=>next('trace/scope?pick='+encodeURIComponent(pick))).catch(()=>null);
+    const tasks=catalogRequest.then(()=>next('list/tasks?area=trace'));
+    const intake=tasks.catch(()=>null).then(()=>next('incoming?view=trace'));
+    headers=Promise.allSettled([intake,tasks]);
+    selection=Promise.all([scopeRequest,source,catalogRequest]).then(([scope,origins,index])=>{
+      if(stale()||!scope||pick==='all'||!index?.catalog)return null;
+      const item=scope.products.find(p=>!p.deferred&&(pick==='primary'||p.key===pick));
+      if(!item)return null;
+      const product=researchProduct(origins.rows||[],index,item);
+      if(!product||!Object.hasOwn(index.catalog,product))return null;
+      const key=index.catalog[product];
+      const request=new AbortController();
+      const cancel=()=>request.abort();
+      signal.addEventListener('abort',cancel,{once:true});
+      const result=api('investigation?view=product&key='+encodeURIComponent(key),
+        undefined,false,false,2,request.signal).catch(()=>null)
+        .finally(()=>signal.removeEventListener('abort',cancel));
+      return {key,result,cancel};
+    }).catch(()=>null);
+  }
   const [h,origins,investigation,early]=await Promise.all([
-    primary,origin?read('origins'):null,research?read('investigation?view=summary'):null,
-    incoming&&!routed?extras():null
+    primary,source,catalogRequest,headers||(incoming&&!routed?extras():null)
   ]);
   if(stale())return false;
   if(origin)h.origin=origins;
   if(research){
     if(!h.origin?.rows?.length)h.origin={rows:investigation.rows||[],reports:{},primaryLedger:true};
     h.origin.research=investigation;
+    if(selection)h.origin.firstSelection=selection;
   }
-  // Request only the selected contract alongside the task and intake headers.
-  // The chart owns rendering, retry and generation checks for this promise.
-  if(key==='trace'&&canReadFile()){
-    const state=filters.get('traceView');
-    if(!state?.investigation){
-      const pick=state?.product||h.pendingSeries||h.plan?.id||'first';
-      h.scopeRequest=read('trace/scope?pick='+encodeURIComponent(pick)).catch(()=>null);
-    }
+  if(scopeRequest)h.scopeRequest=scopeRequest;
+  else if(key==='trace'&&canReadFile()&&!state?.investigation){
+    const pick=state?.product||h.pendingSeries||h.plan?.id||'first';
+    h.scopeRequest=read('trace/scope?pick='+encodeURIComponent(pick)).catch(()=>null);
   }
   const [materials,tasks]=early||await extras();
   if(stale())return false;

@@ -71,6 +71,7 @@ class BoardDemand(unittest.TestCase):
             calls=len(self.quality_queries)
             lines=self.get('lines')
             products=self.get('products')
+            details=self.get('details')
         self.assertEqual(len(self.quality_queries),calls)
         self.assertEqual(summary['body'],{k:full['body'][k] for k in ('metrics','collections','version')})
         for k in ('snapshots','quality'):self.assertEqual(summary[k],full[k])
@@ -78,7 +79,8 @@ class BoardDemand(unittest.TestCase):
         self.assertEqual(lines['body'],dict(contributions=[
             {k:x[k] for k in ('key','label','source','amount','state','chosen','rev')}
             for x in full['body']['contributions']]))
-        for part in (summary,products,lines):
+        self.assertEqual(details['body'],{**products['body'],**lines['body']})
+        for part in (summary,products,lines,details):
             self.assertEqual(part['digest'],full['digest'])
             self.assertEqual(part['digest'],govern.digest(full['body']))
         return full
@@ -125,7 +127,7 @@ class BoardDemand(unittest.TestCase):
         full=self.compare_views()
         self.assertEqual(full['body']['products'][0]['amount'],'505.00')
         self.assertEqual(full['body']['evidence'][0]['files'],self.original['fields']['versions'])
-        self.assertEqual(self.guards,[('admin','operator','lawyer')]*4)
+        self.assertEqual(self.guards,[('admin','operator','lawyer')]*5)
 
     def test_adopted_and_invalidated_candidates_keep_identical_digest(self):
         fact=govern.build(self.rows,'Csample')
@@ -154,10 +156,19 @@ class BoardDemand(unittest.TestCase):
         self.assertEqual(stale.status_code,409)
         self.assertEqual(original['body'],self.frozen)
 
+    def test_combined_details_recheck_current_statement_and_grant(self):
+        previous=self.get('summary')
+        self.original['fields']['versions']=[]
+        current=self.get('details')
+        self.assertNotEqual(current['digest'],previous['digest'])
+        self.assertEqual(current['body'],dict(products=[],contributions=[]))
+        self.authorized=False
+        self.assertEqual(self.client.get('/api/board?view=details').status_code,403)
+
     def test_each_projection_requires_the_original_grant_before_reads(self):
         self.authorized=False
-        for view in ('summary','lines','products'):
+        for view in ('summary','lines','products','details'):
             self.assertEqual(self.client.get('/api/board?view='+view).status_code,403)
-        self.assertEqual(self.guards,[('admin','operator','lawyer')]*3)
+        self.assertEqual(self.guards,[('admin','operator','lawyer')]*4)
         self.assertEqual(self.reads,[])
         self.assertEqual(len(self.quality_queries),0)

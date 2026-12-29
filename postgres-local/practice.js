@@ -581,7 +581,8 @@ function caseShow(h,id){
  dialog.scrollTop=0;
 }
 function renderBoard(h){
- boardData=h;
+ // Detail rows belong only to this rendering, even on a refresh with the same digest.
+ boardData={...h,details:null};
  $('main').innerHTML=pageHead('board',button('刷新','nav','','board'))+
  '<div class="auditGrid">'+[['案卷',h.quality.files],['初次识别未完成',h.quality.limited],['扫描页数（含副本）',h.quality.pages],['跨文件金额分组',h.quality.groups]].map(([k,v])=>'<article>'+k+'<br><b>'+esc(v)+'</b></article>').join('')+'</div>'+
  '<section class="card"><h2>内部核对表 · 人民币元</h2>'+table('name 统计口径|count 覆盖|expected 应核|amount 金额',h.body.metrics)+table('name 办理口径|amount 金额',Object.entries(h.body.collections).map(([name,amount])=>({name,amount})))+
@@ -589,20 +590,32 @@ function renderBoard(h){
  '<section class="card"><h2>版本记录</h2>'+table('at 冻结时间|author 律师|digest 版本校验值',h.snapshots.map(x=>({...x,digest:x.digest.slice(0,16)})),x=>button('查看版本','bizVersion','link',x.id)+button('导出明细','bizExport','link',x.id))+'</section>';
 }
 async function boardDetail(view){
- const board=boardData,stamp=generation;
+ const board=boardData,stamp=generation,epoch=authEpoch,project=selectedProject;
  if(!board||current!=='board')return;
+ if(!user||!canReadFile()){
+   board.details=null;
+   throw Error('当前账号无权查看');
+ }
+ const login=user.login;
  const products=view==='products';
  const title=products?'按产品查看 · 申报金额':'逐笔申报明细 · 元';
  modal(title,'','<p class="muted" data-board-pending role="status">正在核对最新明细…</p>','','');
  const pending=dialog.querySelector('[data-board-pending]');
  const request=new AbortController();
  const stop=()=>{if(!dialog.open)request.abort()};
- const active=()=>dialog.open&&pending.isConnected&&board===boardData&&current==='board'&&generation===stamp;
+ const active=()=>dialog.open&&pending.isConnected&&board===boardData&&current==='board'&&generation===stamp&&
+   authEpoch===epoch&&selectedProject===project&&user?.login===login&&canReadFile();
  dialog.addEventListener('close',stop);
  try{
-   const h=await api('board?view='+view,undefined,false,false,2,request.signal);
-   if(!active())return;
-   if(!board.digest||h.digest!==board.digest)throw Error('依据已更新，请关闭窗口并刷新交付材料后再核对。');
+   let h=board.details;
+   if(!h||h.stamp!==stamp||h.epoch!==epoch||h.project!==project||h.login!==login||$('[data-live-notice]')){
+     board.details=null;
+     const rows=await api('board?view=details',undefined,false,false,2,request.signal);
+     if(!active())return;
+     if(!board.digest||rows.digest!==board.digest)throw Error('依据已更新，请关闭窗口并刷新交付材料后再核对。');
+     if(!Array.isArray(rows.body?.products)||!Array.isArray(rows.body?.contributions))throw Error('明细不完整，请刷新交付材料后重试。');
+     h=board.details={stamp,epoch,project,login,body:rows.body};
+   }
    pending.outerHTML=products?
      '<p>原件复核仅列已确认的申报金额，与说明书分别统计。未核齐的金额保留空白。</p>'+table('name 产品|lines 申报行|amount 申报合计',h.body.products.map(x=>({...x,lines:x.seq.join('、')}))):
      '<p>说明书按原列金额展示，原件建档仅列复核通过的记录。可在债权申报逐笔核对依据。</p>'+contributionTable(h.body);

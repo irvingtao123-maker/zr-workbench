@@ -96,6 +96,50 @@ class AmountDemand(TestCase):
         self.events[0]['stamp']='0'*64
         self.assertEqual(candidate()['state'],'需重核')
 
+    def test_candidate_page_matches_full_list_after_consumption_and_deduplication(self):
+        sample=self.src[-1]
+        for i in range(52):
+            self.src.append(dict(sample,id=uuid4(),title='候选'+str(i),fingerprint=str(uuid4())))
+        self.src.append(dict(sample,id=uuid4(),file=uuid4(),review_state='退回'))
+        full=self.client.get('/api/govern').json
+        items=[x for x in full['facts'] if x['kind']=='候选组']
+        self.assertEqual(len(items),53)
+        self.assertIn('副本复核意见不一致',items[0]['flags'])
+        for requested,actual in [(0,0),(1,1),(2,2),(9,2)]:
+            with patch.object(govern,'review',wraps=govern.review) as suggest:
+                data=self.client.get('/api/govern?view=candidates&page='+str(requested)).json
+            self.assertEqual(data['candidateTotal'],53)
+            self.assertEqual(data['candidatePage'],actual)
+            self.assertEqual(data['metrics'],full['metrics'])
+            self.assertEqual(data['facts'][:4],full['facts'][:4])
+            page=items[actual*25:actual*25+25]
+            self.assertEqual(data['facts'][4:],page)
+            self.assertEqual(suggest.call_count,len(page))
+        self.src=self.src[:9]
+        self.assertEqual(self.client.get('/api/govern?view=candidates').json['candidateTotal'],0)
+
+    def test_candidate_model_projection_includes_global_peers_and_does_not_poison_cache(self):
+        def item(fp,amount,plan):
+            return dict(fingerprint=fp,source=uuid4(),amount=D(amount),
+                        data=dict(plans=[plan],status='产品及金额相符'))
+        active=[item('a',9,'X'),item('b',9,'X'),item('c',9,'Y'),item('d',8,'X')]
+        def query(sql,args):
+            self.assertIn('fingerprint=any',sql)
+            self.assertEqual(args[-1],['a'])
+            return [dict(fingerprint='a',source=active[0]['source'],input_hash='active')]
+        def groups(rows,subset,profiles):
+            self.assertEqual([x['fingerprint'] for x in subset],['a','b'])
+            return {'a':(active[0]['source'],None,'active')}
+        with patch.object(govern,'_projection',(None,{},{})),patch('semantic_worker.project_groups',groups):
+            result,_=govern.current_reviews(query,active,{'a'})
+            self.assertEqual(list(result),['a'])
+            self.assertEqual(govern._projection,(None,{},{}))
+
+    def test_reject_invalid_page_before_query(self):
+        for value in ('-1','1.2','0&page=1','123456789','bad',''):
+            self.assertEqual(self.client.get('/api/govern?view=candidates&page='+value).status_code,400)
+        self.assertFalse(self.reads)
+
     def test_analysis_counts_are_separate_and_exact(self):
         full=self.client.get('/api/govern').json
         self.assertEqual(self.client.get('/api/govern?view=counts').json,
@@ -104,11 +148,12 @@ class AmountDemand(TestCase):
 
     def test_denied_before_source_access_and_no_decisions_from_partial_data(self):
         self.allowed=False
-        for view in ('counts','core','review'):
+        for view in ('counts','core','review','candidates'):
             self.assertEqual(self.client.get('/api/govern?view='+view).status_code,403)
-        self.assertEqual(self.access,[('admin','operator','lawyer')]*3)
+        self.assertEqual(self.access,[('admin','operator','lawyer')]*4)
         for opts in (dict(focus='L1'),dict(reviewer='test'),dict(claim_revision=True)):
             with self.assertRaises(ValueError):govern.build(self.rows,core=True,**opts)
+            with self.assertRaises(ValueError):govern.build(self.rows,candidate_page=0,**opts)
         self.assertFalse(self.reads)
 
     def test_sql_keeps_visible_duplicates_and_excludes_replaced_files(self):

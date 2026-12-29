@@ -33,7 +33,8 @@ def _compact_query():
         return True
     if request.path == '/api/investigation':
         return bool(re.fullmatch(rb'view=product&key=[a-f0-9]{64}', request.query_string))
-    return request.path == '/api/govern' and request.query_string == b'view=core'
+    return request.path == '/api/govern' and bool(re.fullmatch(
+        rb'view=(?:core|candidates&page=(?:0|[1-9][0-9]{0,7}))', request.query_string))
 
 
 def _compress_view(res):

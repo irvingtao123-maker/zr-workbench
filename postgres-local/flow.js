@@ -601,7 +601,7 @@ return function renderSankey(h,state){
      loading=false;products=data.products;
      setupChoice();
      if(state.mode==='scope'&&products.some(p=>p.deferred&&(state.product==='all'||state.product===p.key))){
-       if(pick===state.product)throw Error('期类依据已变化');
+       if(!prefetch&&pick===state.product)throw Error('期类依据已变化');
        return loadProducts();
      }
      safeDraw();

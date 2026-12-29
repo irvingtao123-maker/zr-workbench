@@ -49,7 +49,13 @@ def install_trace(app,rows,one,guard,field,audit,content):
         pick=request.args.get('pick')
         if pick is not None:
             if len(request.args.getlist('pick'))!=1:abort(400)
-            if pick not in ('all','first'):pick=str(identify(pick))
+            if pick=='primary':
+                # Same ordered, RLS-scoped series used by the ordinary trace
+                # overview. No payment facts are emitted by this route.
+                from trace_data import mapped_series
+                choices=mapped_series(rows)
+                pick=str(choices[0]['id']) if choices else 'first'
+            elif pick not in ('all','first'):pick=str(identify(pick))
         supported={l['seq'] for l in trace_index(rows).values()}
         products=scope_products(rows,content,g.p,pick=pick)
         for p in products:

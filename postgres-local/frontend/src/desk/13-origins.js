@@ -262,7 +262,8 @@ function bindOrigin(data,view){
 
 function bindResearch(data){
  const root=$('#productResearch');if(!root)return;
- const products=[...new Set([...data.rows,...(data.research.rows||[])].map(x=>x.product).filter(Boolean))].sort();
+ let firstSelection=data.firstSelection;
+ delete data.firstSelection;
  const simple=s=>s.split('·')[0].replace(/\s/g,'');
  const graph=$('#traceSankey');
  if(!graph){root.remove();return}
@@ -274,7 +275,18 @@ function bindResearch(data){
    if(!index)return api('investigation');
    const key=Object.hasOwn(index.catalog,selected)?index.catalog[selected]:null;
    if(!key)throw Error('调查范围发生变化，请刷新重试');
-   const result=await api('investigation?view=product&key='+encodeURIComponent(key),undefined,false,false,2,signal);
+   const once=firstSelection;
+   firstSelection=null;
+   const pending=once?await once:null;
+   if(signal?.aborted){pending?.cancel();signal.throwIfAborted()}
+   let result;
+   if(pending?.key===key){
+     signal?.addEventListener('abort',pending.cancel,{once:true});
+     try{result=await pending.result}finally{signal?.removeEventListener('abort',pending.cancel)}
+   }else{
+     pending?.cancel();
+     result=await api('investigation?view=product&key='+encodeURIComponent(key),undefined,false,false,2,signal);
+   }
    if(result.key!==key)throw Error('产品已更新，请刷新重试');
    return {...index,...result};
  }
@@ -299,10 +311,7 @@ function bindResearch(data){
    const changed=scope?.key!==item?.key;
    if(changed)past=null;
    scope=item;
-   const raw=simple(item?.plan||'');
-   const normalized=(products.includes(raw)?raw:raw.replace(/^中融[-－—–]?/,'').replace(/集合资金信托计划$/,'')).replace(/(?<!\d)0+(?=\d+号)/g,'');
-   const names=products.filter(p=>simple(p).replace(/(?<!\d)0+(?=\d+号)/g,'')===normalized);
-   const product=names.length===1?names[0]:null;
+   const product=researchProduct(data.rows,index||data.research,item);
    const reload=changed||product!==selected;
    selected=product;
    if(index&&reload){
@@ -310,6 +319,8 @@ function bindResearch(data){
      data.research=index;
      past=null;
      if(selected)return loadSelection();
+     firstSelection?.then(p=>p?.cancel());
+     firstSelection=null;
    }
    draw();
  }
@@ -494,4 +505,13 @@ function bindResearch(data){
    }catch{clearInterval(timer)}
    finally{checking=false}
  },8000)
+}
+
+function researchProduct(rows,index,item){
+ const products=[...new Set([...rows,...(index.rows||[])].map(x=>x.product).filter(Boolean))].sort();
+ const simple=s=>s.split('·')[0].replace(/\s/g,'');
+ const raw=simple(item?.plan||'');
+ const normalized=(products.includes(raw)?raw:raw.replace(/^中融[-－—–]?/,'').replace(/集合资金信托计划$/,'')).replace(/(?<!\d)0+(?=\d+号)/g,'');
+ const names=products.filter(p=>simple(p).replace(/(?<!\d)0+(?=\d+号)/g,'')===normalized);
+ return names.length===1?names[0]:null;
 }

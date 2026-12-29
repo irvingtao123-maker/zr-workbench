@@ -67,6 +67,44 @@ class ContractScope(unittest.TestCase):
         denied=self.content('中融-样例9号集合资金信托计划-E-91234567','未经批准，不得将'+self.quote)
         self.assertIsNone(trace_scope.draft_clause(self.row,denied)[0])
 
+    def test_shared_scope_rechecks_authorization_and_tranche_without_reparsing(self):
+        original=self.content('中融-样例9号集合资金信托计划之信托合同（A类）',self.quote,self.quote)
+        common=dict(self.row,locator='PDF 2',raw_label='样例9号A类',seqs=[1],
+                    digest=self.row['sha256'],status='有效',rev=1,target_rev=1,newer=False)
+        sources=[dict(common,id=uuid4(),**change) for change in
+                 ({},{'title':'同页第二项'},{'raw_label':'样例9号B类'},
+                  {'digest':'b'*64},{'locator':'PDF 3'},{'edition':3},{})]
+        def rows(sql,args):
+            return sources if sql==trace_scope.SOURCES else []
+        reads=[]
+        def content(key):
+            reads.append(key)
+            if len(reads)==7:raise Forbidden()
+            return original(key)
+        project=uuid4()
+        with patch.object(trace_scope,'page_text',wraps=trace_scope.page_text) as extract:
+            with self.assertRaises(Forbidden):
+                trace_scope.scope_products(rows,content,project,pick='all')
+            self.assertEqual(reads,[self.file]*7)
+            self.assertEqual(extract.call_count,6)
+            result=trace_scope.scope_products(rows,content,project,pick='all')
+            self.assertEqual(extract.call_count,12)
+            self.assertEqual(len(reads),14)
+        self.assertEqual(result[0]['clause']['quote'],self.quote)
+        self.assertEqual(result[1]['clause']['title'],'同页第二项')
+        self.assertIsNone(result[2]['clause'])
+        self.assertIsNone(result[3]['clause'])
+        self.assertEqual(result[4]['clause']['page'],3)
+        self.assertEqual(result[5]['clause']['edition'],3)
+
+    def test_draft_fallback_reads_each_page_once(self):
+        original=self.content('中融-样例9号集合资金信托计划合同编号-E-91234567',self.quote,'扫描件')
+        with patch.object(trace_scope,'page_text',wraps=trace_scope.page_text) as extract:
+            clause,reason=trace_scope.draft_clause(self.row,original)
+        self.assertFalse(reason)
+        self.assertEqual(clause['page'],2)
+        self.assertEqual(extract.call_count,3)
+
     def test_legacy_series_is_not_a_single_fixed_case(self):
         plans=[dict(id='z',sequences=[9,14]),dict(id='b',sequences=[201])]
         def rows(sql,args):

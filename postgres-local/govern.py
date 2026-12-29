@@ -37,20 +37,33 @@ def source_profiles(rows):
     profiles={}
     project_groups(rows,profiles=profiles)
     return profiles
-def current_reviews(rows,active):
+def current_reviews(rows,active,wanted=None):
     global _projection
     from semantic import MODEL,POLICY
     from semantic_worker import PROJECT,project_groups
-    if not active:return {},{}
+    if not active or (wanted is not None and not wanted):return {},{}
     token=digest([POLICY,MODEL,[(a['fingerprint'],a['source']) for a in active]])
     key,hashes,profiles=_projection
     if key!=token:
+        if wanted is not None:
+            # project_groups derives the input hash from other documents in
+            # the same plan/amount pool, including consumed claim references.
+            # Never replace the full projection with a partially computed one.
+            def pool(a):
+                d=a['data']
+                if a['amount'] and len(d['plans'])==1 and d['status'] not in ('背景或条款','副本目录冲突'):
+                    return a['amount'],d['plans'][0]
+            pools={pool(a) for a in active if a['fingerprint'] in wanted}-{None}
+            active=[a for a in active if a['fingerprint'] in wanted or pool(a) in pools]
+            if not active:return {},{}
         profiles={}
         hashes={(fp,src):h for fp,(src,v,h) in project_groups(rows,active,profiles).items()}
-        _projection=token,hashes,profiles
+        if wanted is None:_projection=token,hashes,profiles
+    extra='' if wanted is None else ' and fingerprint=any(%s::text[])'
+    args=(PROJECT,POLICY,MODEL) if wanted is None else (PROJECT,POLICY,MODEL,list(wanted))
     return {x['fingerprint']:x for x in rows("""select fingerprint,source,result,input_hash,
           to_char(created,'YYYY-MM-DD HH24:MI') as at from desk.model_review
-          where project_id=%s and policy=%s and model=%s""",(PROJECT,POLICY,MODEL))
+          where project_id=%s and policy=%s and model=%s"""+extra,args)
           if hashes.get((x['fingerprint'],x['source']))==x['input_hash']},profiles
 def reference_sources(rows,seq=None):
     """The per-claim lookup uses the database view to avoid touching unrelated evidence."""
@@ -148,9 +161,12 @@ def monetary_traces(rows,seq):
         for report in h['reports']:reports[report['id']]=report
     return legs,reports,transactions,expected
 
-def build(rows,focus=None,*,claim_revision=False,reviewer=None,core=False):
+def build(rows,focus=None,*,claim_revision=False,reviewer=None,core=False,candidate_page=None):
     """core is a read projection. Never use it for a detail, review or decision."""
-    if core and (focus is not None or claim_revision or reviewer is not None):
+    paged=candidate_page is not None
+    if paged and (core or type(candidate_page) is not int or candidate_page<0):
+        raise ValueError('invalid candidate page')
+    if (core or paged) and (focus is not None or claim_revision or reviewer is not None):
         raise ValueError('incompatible amount projection')
     seq=int(focus[1:]) if claim_revision else None
     events=defaultdict(list)
@@ -184,8 +200,6 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None,core=False):
     if len({l['seq'] for l in bills})!=len(bills) or len({l['file'] for l in bills})>1:
         abort(409,'申报说明书或明细序号不唯一，请先核对适用版本')
     from semantic import MODEL,codes
-    reviews,profiles=({}, {}) if core else current_reviews(rows,active)
-    roles={fp:role for fp,(role,_) in profiles.items()}
     facts=[];consumed=set();detail=None
     for fp,ref in groups.items():
         if len(ref)>1 and len({(x['review_state'],x['proposed'],x['proposed_kind']) for x in ref})>1:
@@ -280,6 +294,16 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None,core=False):
         take(ref)
         add('R'+str(r['id']),r['end']+' · 计划整体','季末运用',r['total'],ref,
             [] if r['proofs'] else ['缺原件或已换版'],{'独立披露':r['total']},r['proofs'],dict(as_of=r['as_of']))
+    # Count unique unconsumed fingerprints in the same order as the full
+    # list. Paging earlier would split duplicate sources or include core rows.
+    if paged:
+        candidates=[fp for fp in groups if fp not in consumed]
+        page=min(candidate_page,max(0,(len(candidates)-1)//25))
+        wanted=set(candidates[page*25:page*25+25])
+        reviews,profiles=current_reviews(rows,active,wanted)
+    else:
+        reviews,profiles=({}, {}) if core else current_reviews(rows,active)
+    roles={fp:role for fp,(role,_) in profiles.items()}
     matching=defaultdict(list)
     def bucket(fp):
         x=groups[fp][0];d=associations.get(fp,{})
@@ -291,6 +315,7 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None,core=False):
             if b and fp not in consumed:matching[b].append(fp)
     for fp,ref in groups.items():
         if fp in consumed or (core and 'C'+fp not in approved_keys):continue
+        if paged and fp not in wanted:continue
         x=ref[0];flags=list(x['checks'])
         if len(ref)>1:flags.append('同内容多出处')
         if x['amount'] is None:flags.append('识别数值待核' if x['unit']=='元' and any('分隔' in z or '漏位' in z for z in x['checks']) else '单位不明')
@@ -357,6 +382,9 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None,core=False):
     approved=signed_originals(rows)
     measure('原件复核 · 已确认申报',[x['amount'] for x in approved],len(approved))
     if core:return dict(metrics=metrics,facts=facts,approvedOrigins=approved)
+    if paged:
+        return dict(core=True,metrics=metrics,facts=facts,advice=advice,
+                    candidatePage=page,candidateTotal=len(candidates))
     return dict(metrics=metrics,facts=facts,approvedOrigins=approved,total=len(src),unique=len(groups),advice=advice,
            modelCount=sum('judgement' in x for x in facts),groupCount=sum(x['kind']=='候选组' for x in facts))
 
@@ -369,6 +397,11 @@ def install_govern(app,rows,one,guard,field,audit,content):
             h=build(rows,core=True)
             return dict(core=True,metrics=h['metrics'],advice=advice,
                         facts=[x for x in h['facts'] if x['kind']!='候选组'])
+        if view=='candidates':
+            page=request.args.get('page','0')
+            if len(request.args.getlist('page'))>1 or not re.fullmatch(r'0|[1-9][0-9]{0,7}',page):
+                abort(400)
+            return build(rows,candidate_page=int(page))
         if view=='counts':
             h=build(rows)
             return dict(modelCount=h['modelCount'],groupCount=h['groupCount'])
