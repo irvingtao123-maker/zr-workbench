@@ -6,7 +6,8 @@ const idlePaths=new Map([
   ['govern',['govern?view=candidates&page=0','govern']]
 ]);
 let idlePage=null,foregroundCount=0;
-function clearIdleReads(){
+function clearIdleReads(keepHome=false){
+  if(!keepHome&&typeof clearHomeReads==='function')clearHomeReads();
   const page=idlePage;
   idlePage=null;
   if(typeof boardData!=='undefined'&&boardData)boardData.details=null;
@@ -36,7 +37,7 @@ function queueIdleRead(path){
     const page=idlePage={owner:user,login:user.login,level:user.level,team:user.teamWork,
       project:selectedProject,epoch:authEpoch,generation,view:current,until:Date.now()+30000,
       entries:new Map(),queue:[]};
-    page.expiry=setTimeout(()=>{if(page===idlePage)clearIdleReads()},30000);
+    page.expiry=setTimeout(()=>{if(page===idlePage)clearIdleReads(true)},30000);
   }
   const page=idlePage;
   if(page.entries.has(path))return;
@@ -90,6 +91,7 @@ function takeIdleRead(path){
 function foregroundRead(path,write){
   if(write)clearIdleReads();
   if(path==='revision'||path==='team/names')return;
+  if(typeof stopHomeQueue==='function')stopHomeQueue();
   foregroundCount++;
   const page=idlePage,entry=page?.active;
   if(entry&&!entry.claimed&&!entry.controller.signal.aborted){

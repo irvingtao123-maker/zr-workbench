@@ -1,8 +1,8 @@
 """Local database transaction signal and typed automatic register entries."""
-import datetime,re,uuid,unicodedata
+import datetime,hashlib,json,re,uuid,unicodedata
 from decimal import Decimal
 from center_parse import ENGINE,clean_number
-from flask import g,abort
+from flask import g,abort,request
 
 def prepare(c):
     import meeting_flow,origin_register
@@ -46,7 +46,65 @@ def prepare(c):
         c.execute(f"""create or replace trigger signal_update after insert or update or delete on {table}
                       for each row execute function desk.signal_update()""")
 
+# These append-only tables do not all fire signal_update. Use counts, not a
+# highest id, since writers can commit out of order. Read them together in a
+# single MVCC snapshot, under the caller's ordinary row policies.
+# center_worker.process writes pp_page together with extraction (which fires
+# signal_update). intake.stage commits cross_link together with intake_status.
+# Watch those transactions instead of rechecking every page and link's RLS.
+# Model results are only read on demand, never in a warmed view. Also expire
+# warm data conservatively on recent analysis inserts; include row versions
+# so an entry aging out cannot cancel out a new one in the 60s warm window.
+_WARM_SQL = """
+select (select count(*) from desk.refresh_event) n,
+       array[
+         (select count(*) from desk.fact_event where project_id=%(p)s),
+         (select count(*) from desk.amount_review where project_id=%(p)s),
+         (select count(*) from desk.amount_retired where project_id=%(p)s),
+         (select count(*) from desk.statement where project_id=%(p)s),
+         (select count(*) from desk.claim_step where project_id=%(p)s),
+         (select count(*) from desk.task_node where project_id=%(p)s),
+         (select count(*) from desk.trace_source where project_id=%(p)s),
+         (select count(*) from desk.asset_binding where project_id=%(p)s)
+       ] counts,
+       array[
+         (select string_agg(ctid::text || xmin::text, ',' order by ctid)
+            from desk.intake_status where project_id=%(p)s and stage='关联'),
+         (select string_agg(ctid::text || xmin::text, ',' order by ctid)
+            from desk.model_review where project_id=%(p)s
+              and created >= (select statement_timestamp() - interval '1 hour'))
+       ] || case when %(research)s then array[
+         (select string_agg(ctid::text || xmin::text, ',' order by ctid) from desk.research_run),
+         (select string_agg(ctid::text || xmin::text, ',' order by ctid) from desk.research_archive),
+         (select string_agg(ctid::text || xmin::text, ',' order by ctid) from desk.research_source),
+         (select string_agg(ctid::text || xmin::text, ',' order by ctid) from desk.asset_path),
+         (select string_agg(ctid::text || xmin::text, ',' order by ctid) from desk.asset_link)
+       ] else array[]::text[] end versions
+"""
+
+def _warm_revision():
+    """Recheck a short-lived browser snapshot. A stamp never grants access."""
+    if (g.get('shadow') or g.c.info.dbname!='zr_workbench' or
+            g.user['level'] not in ('admin','operator','lawyer') or
+            not g.get('p') or g.user.get('project_id')!=g.p or
+            not g.get('name') or g.user.get('login')!=g.name or
+            not re.fullmatch('[a-f0-9]{64}',g.get('digest') or '')):
+        abort(403)
+    # Identity, live cloud access and team flags come from the normal request
+    # guard. Mutable research rows use only physical versions, never payloads.
+    # Moving a tuple during maintenance can at most cause a cache miss.
+    team=bool(g.get('team_work'))
+    research=g.user['level'] in ('admin','operator') or team
+    row=g.c.execute(_WARM_SQL,dict(p=g.p,research=research)).fetchone()
+    basis=(g.digest,str(g.p),g.name,g.user['level'],bool(g.get('cloud')),team,
+           bool(g.get('team_owner')),row['n'],row['counts'],row['versions'])
+    return dict(rev=str(row['n']),stamp=hashlib.sha256(json.dumps(basis).encode()).hexdigest())
+
 def tick():
+    # home() also calls tick() internally, including with unrelated view args.
+    if request and request.endpoint=='revision' and request.query_string:
+        if request.method!='GET' or request.query_string!=b'view=warm':abort(400)
+        return _warm_revision()
     if g.user['level'] not in ('admin','operator','lawyer') and not (
             g.user['level']=='reader' and g.get('cloud') and not g.get('shadow')
             and g.c.info.dbname=='zr_workbench'):abort(403)

@@ -17,7 +17,7 @@ test_ops_watch test_trace_acceptance test_phase7 test_sso_logout
 test_research8 test_live_evidence test_payment_allocation test_form_templates
 test_workflow19 test_claim_safeguards test_records19 test_intake_archive
 test_trace_lifecycle test_http_gzip test_team_access test_filing_summary
-test_board_demand test_govern_demand test_trace_demand
+test_board_demand test_govern_demand test_trace_demand test_warm_revision
 """.split()
 
 

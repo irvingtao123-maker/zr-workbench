@@ -42,7 +42,8 @@ function showNavigationProgress(key,signal){
 async function nav(key,fromReview=false,automatic=false){
  if(user&&!canVisit(key))throw Error('当前账号无权查看');
  if(automatic&&navigationCount)return false;
- if(typeof clearIdleReads==='function')clearIdleReads();
+ if(typeof stopHomeQueue==='function')stopHomeQueue();
+ if(typeof clearIdleReads==='function')clearIdleReads(!automatic&&key!=='home');
  navigationRequest?.abort();
  const request=navigationRequest=new AbortController();
  const expected=generation+1;
@@ -90,12 +91,16 @@ async function renderNavigation(key,fromReview,automatic,signal){
   }
   const section=Object.hasOwn(casePages,key);
   const endpoint=section?'procedure':['home','accounts','shares','checks','trace','cloud','center','govern','board'].includes(key)?key:'list/'+key;
-  const read=path=>api(path,undefined,false,false,2,signal);
   const stale=()=>signal.aborted||version!==generation||(automatic&&document.hidden);
   // Authenticate first. Sample the home revision before loading its dependent
   // data. Preserve the review batch and its existing audit and error handling.
   const initial=key==='trace'?'trace?view=overview':key==='board'?'board?view=summary':
     key==='govern'?governEndpoint():endpoint;
+  const checked=!automatic&&user&&typeof takeHomeReads==='function'&&takeHomeReads(key,initial,signal);
+  const warm=checked?await checked:null;
+  if(stale())return false;
+  const read=(path,request=signal)=>warm?.has(path)?Promise.resolve(warm.get(path)):
+    api(path,undefined,false,false,2,request);
   const primary=key==='review'?getReviews(signal):read(initial);
   if(!user){
     const h=await primary;
@@ -153,8 +158,7 @@ async function renderNavigation(key,fromReview,automatic,signal){
       const request=new AbortController();
       const cancel=()=>request.abort();
       signal.addEventListener('abort',cancel,{once:true});
-      const result=api('investigation?view=product&key='+encodeURIComponent(key),
-        undefined,false,false,2,request.signal).catch(()=>null)
+      const result=read('investigation?view=product&key='+encodeURIComponent(key),request.signal).catch(()=>null)
         .finally(()=>signal.removeEventListener('abort',cancel));
       return {key,result,cancel};
     }).catch(()=>null);
@@ -236,6 +240,7 @@ async function renderNavigation(key,fromReview,automatic,signal){
     if(tools)tools.insertAdjacentHTML('afterbegin',button('‹ 返回复核清单','nav','link returnReview','review'));
   }
   restore?.();
+  if(key==='home'&&!automatic&&typeof scheduleHomeReads==='function')scheduleHomeReads();
 }
 function locateOrigin(field,value){
   if(value==null||!String(value))return false;
