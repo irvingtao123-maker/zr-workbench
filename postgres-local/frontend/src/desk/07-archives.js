@@ -361,10 +361,10 @@ function trackImport(file){
   async function poll(){
     if(!same())return;
     try{
-      if(navigationCount||liveBusy||document.hidden||holdLiveView())return;
+      if(pausePolling()||liveBusy||holdLiveView())return;
       const stamp=generation;
       const result=await api('intake');
-      if(!same()||navigationCount||liveBusy||stamp!==generation||holdLiveView())return;
+      if(!same()||pausePolling()||liveBusy||stamp!==generation||holdLiveView())return;
       let ready=0;
       for(const r of result.items){
         if(!watch.ids.has(r.file))continue;

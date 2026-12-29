@@ -85,6 +85,12 @@ aside svg{color:#56717e}
 aside .active,aside .active:hover{background:#e1f4f0;color:#006f63;font-weight:600}
 aside .active svg{stroke-width:2;color:#007c71}
 aside button:focus-visible{outline:2px solid var(--acc);outline-offset:-1px}
+aside button[data-loading]{opacity:1;background:#e1f4f0;color:#006f63;box-shadow:inset 3px 0 #007c71}
+#navProgress:not(:empty){position:fixed;z-index:12;top:12px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:8px;width:max-content;max-width:92vw;padding:7px 14px;border-radius:6px;background:#103d46;color:white;box-shadow:0 2px 8px #102d3d33;font-size:var(--body);pointer-events:none}
+#navProgress:not(:empty)::before{content:'';width:12px;height:12px;border:2px solid #ffffff73;border-top-color:white;border-radius:50%}
+@media (prefers-reduced-motion:no-preference){#navProgress:not(:empty)::before{animation:deskLoading .8s linear infinite}}
+@keyframes deskLoading{to{transform:rotate(1turn)}}
+@media print{#navProgress:not(:empty){display:none}}
 .pageHead,.tools,.inlineTools,.subnav{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
 .pageHead{justify-content:space-between;margin-bottom:14px}
 .pageHead h1,.listTools h2,.listTools label{margin:0}

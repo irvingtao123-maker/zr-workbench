@@ -16,7 +16,8 @@ latest as materialized (select v.* from visible v where v.legacy_id is null
  and not exists(select from visible n where n.prior=v.id)),
 counts as materialized (
  select file,count(*) hits from desk.current_amount
- where project_id=(select pid from scope) and engine=(select engine from scope) group by file)
+ where project_id=(select pid from scope) and engine=(select engine from scope)
+   and file in (select id from latest) group by file)
 select v.id file,v.edition,v.sha256,d.title,v.prior,e.state,
   (select string_agg(x->>1,E'\n' order by n) from jsonb_array_elements(e.fragments) with ordinality p(x,n) where n<=120) excerpt,
   coalesce(a.hits,0) hits

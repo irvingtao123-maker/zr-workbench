@@ -139,7 +139,7 @@ function filingNextTask(filing){
 async function loadFilingStatus(box){
   const stamp=generation;
   try{
-    const home=await api('home');
+    const home=await api('home?view=filing-progress');
     if(stamp!==generation||!box.isConnected)return;
     const filing=home.milestones.find(n=>n.id==='claim-filing');
     const event=home.events.find(e=>e.node==='claim-filing');

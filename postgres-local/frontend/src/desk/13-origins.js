@@ -430,8 +430,18 @@ function bindResearch(data){
  }
  async function refresh(){const latest=await api('investigation');if(root.isConnected){data.research=latest;draw()}}
  select(graph.traceProduct);
+ let checking=false;
  const timer=setInterval(async()=>{
    if(!root.isConnected){clearInterval(timer);return}
-   if(data.research.runs.some(x=>['排队中','调查中'].includes(x.status)))try{const latest=await api('investigation');if(root.isConnected&&JSON.stringify(latest.runs)!==JSON.stringify(data.research.runs)){data.research=latest;draw()}}catch{clearInterval(timer)}
+   if(checking||pausePolling()||!data.research.runs.some(x=>['排队中','调查中'].includes(x.status)))return;
+   checking=true;
+   const before=data.research;
+   try{
+     const latest=await api('investigation');
+     if(root.isConnected&&!pausePolling()&&before===data.research&&JSON.stringify(latest.runs)!==JSON.stringify(before.runs)){
+       data.research=latest;draw()
+     }
+   }catch{clearInterval(timer)}
+   finally{checking=false}
  },8000)
 }

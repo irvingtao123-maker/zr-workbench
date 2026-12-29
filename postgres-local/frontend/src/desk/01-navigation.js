@@ -61,6 +61,7 @@ function shell(){
     '<path fill="#9ce7d8" d="M2 7L15 1l13 6-13 6z"/><path fill="#45c8b6" d="M2 11.3l13 6 13-6v5.3l-13 6-13-6z"/>'+
     '<path fill="#f5fffe" d="M2 19.9l13 6 13-6v3.25L15 29 2 23z"/></svg>';
   app.innerHTML='<header class="deskHeader"><strong>'+brand+'项目工作台</strong>'+chooser+'<div id="personMenu"></div></header>'+
+    '<div id="navProgress" role="status" aria-live="polite"></div>'+
     '<div id="work"><aside aria-label="项目导航">'+menu+'</aside><main></main></div>';
   mountPerson();
   if(catalog)$('#projectSelect').onchange=e=>{

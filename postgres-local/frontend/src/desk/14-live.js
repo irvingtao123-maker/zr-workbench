@@ -1,4 +1,7 @@
-let liveBusy=false,liveProject=null,liveRevision='';
+let signingOut=false,liveBusy=false,directoryBusy=false,liveProject=null,liveRevision='';
+function pausePolling(){
+  return !token||signingOut||document.hidden||navigationCount>0;
+}
 function disclosureKey(summary){
   const row=summary.closest('[data-origin-number],[data-follow-task]'),owner=row?.dataset.originNumber||row?.dataset.followTask||'';
   const detail=summary.parentElement;
@@ -16,13 +19,13 @@ function liveNotice(){
   if(!$('[data-live-notice]'))$('.pageHead')?.insertAdjacentHTML('beforeend','<button data-live-notice data-action="nav" data-id="'+esc(current)+'">数据已更新，点击刷新</button>');
 }
 async function pollBusiness(){
- if(navigationCount||liveBusy||!token||!(user?.independent&&selectedProject||catalog?.primaryAutomation&&(['operator','admin','lawyer'].includes(user?.level)||user?.team===true)))return;
+ if(pausePolling()||liveBusy||!(user?.independent&&selectedProject||catalog?.primaryAutomation&&(['operator','admin','lawyer'].includes(user?.level)||user?.team===true)))return;
  const id=selectedProject,stamp=generation;
  liveBusy=true;
  try{
   const {rev}=await api('revision');
   if(id!==selectedProject)return;
-  if(navigationCount||stamp!==generation)return;
+  if(pausePolling()||stamp!==generation)return;
   if(liveProject!==id){liveProject=id;liveRevision=''}
   if(liveRevision===rev)return;
   if(holdLiveView()){
@@ -37,7 +40,7 @@ async function pollBusiness(){
     if(view!=='home')liveRevision=rev;
     window.scrollTo(0,y)
   }
- }catch(e){if(user&&selectedProject===id)say('自动刷新暂不可用，将重试')}
+ }catch(e){if(!pausePolling()&&user&&selectedProject===id&&stamp===generation)say('自动刷新暂不可用，将重试')}
  finally{liveBusy=false}
 }
 function keepReadingPosition(){
@@ -59,16 +62,18 @@ function keepReadingPosition(){
 // The two follow-up views share a version. Wake a background tab as soon
 // as it becomes visible and check more often while reading either page.
 async function refreshDirectory(){
- if(!token||!user?.roster||user.level==='guest'||liveBusy||navigationCount||dialog.open||document.hidden)return;
+ if(pausePolling()||!user?.roster||user.level==='guest'||liveBusy||directoryBusy||dialog.open)return;
  const before=user;
+ directoryBusy=true;
  try{
    const {labels}=await api('team/names');
-   if(user!==before||dialog.open||navigationCount)return;
+   if(user!==before||dialog.open||pausePolling()||liveBusy)return;
    const changed=JSON.stringify(labels)!==JSON.stringify(user.roster);
    user.roster=labels;
    if(labels[user.login]&&labels[user.login]!==user.display){user.display=labels[user.login];mountPerson()}
    if((changed||current==='accounts'&&$('main').innerText.includes('同步中'))&&!holdLiveView())await nav(current,false,true);
- }catch(e){if(user===before&&current==='accounts')say(e.message)}
+ }catch(e){if(!pausePolling()&&user===before&&current==='accounts')say(e.message)}
+ finally{directoryBusy=false}
 }
 setInterval(refreshDirectory,15000);
 let liveCycle=0;

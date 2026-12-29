@@ -203,14 +203,14 @@ def task_sources(file=None):
         where t.project_id=%s""" + (" and a.file=%s" if file else '') + ' order by d.title,a.file',
         (g.p,file) if file else (g.p,))
 
-def milestones(actions, privileged, tasks, upcoming):
+def milestones(actions, privileged, tasks, upcoming, *, include_sources=True):
     source_nodes={str(a['id']):KIND_NODE.get(a['kind']) for a in actions if a['state']!='撤回'}
     for t in tasks:
         t['node']=STEP_NODE.get(t['step']) or t['node'] or (source_nodes.get(t['origin']) if t['kind']=='程序' else None)
         if t['kind']=='金额' and re.fullmatch(r'L[1-9][0-9]{0,7}',t['origin'] or ''):
             t['node']='claim-filing'
         t['originals']=[]
-    if privileged:
+    if privileged and include_sources:
         by_id={t['id']:t for t in tasks}
         for source in task_sources():
             t=by_id.get(source.pop('task'))
@@ -259,13 +259,32 @@ def drive_access():
         result.update(cloudBound=True,cloudRoot=project_access.personal_root(bound))
     return result
 
+def filing_summary(project, nodes, events):
+    """Project the same reviewed progress as home, without roster, files or metrics."""
+    def pick(item, keys):
+        return {key:item[key] for key in keys if key in item}
+    result=[]
+    for node in nodes:
+        item=dict(id=node['id'],records=[
+            pick(row,('id','parent','kind','day','state','unconfirmed_day'))
+            for row in node['records'] or ()])
+        if node['id']=='claim-filing':
+            item['tasks']=[pick(t,('id','step','title','status')) for t in node['tasks']]
+        if node['id'] in ('claim-filing','claim-feedback'):
+            item['updates']=[pick(u,('id','kind','title','day','logged')) for u in node['updates']]
+        result.append(item)
+    return dict(project=pick(project,('stage','pendingStage')),milestones=result,
+                events=[pick(e,('node','kind','reported','title','note','source')) for e in events])
+
 @app.get('/api/home')
 def home(task_items=None,*,area=None):
+    filing_only=task_items is None and request.args.get('view')=='filing-progress'
+    if filing_only and g.user['level'] not in ('admin','operator','lawyer'):abort(403)
     if g.user['level']=='guest':return dict(user=g.user)
     # Sample before reading the view. A commit between this response and
     # the first polling interval must not become an unseen baseline.
     revision=None
-    if task_items is None and app.config.get('UNIFIED_LOCAL') and (
+    if task_items is None and not filing_only and app.config.get('UNIFIED_LOCAL') and (
             g.user['level'] in ('operator','admin','lawyer') or
             (g.user['level']=='reader' and g.cloud and app.config.get('TEAM_ACCOUNTS'))):
         import desk_refresh
@@ -308,7 +327,7 @@ def home(task_items=None,*,area=None):
         if task_items is not None and area is not None:
             day=one("select (now() at time zone 'Asia/Shanghai')::date::text today")['today']
             return dict(items=routed[area],today=day)
-    nodes=milestones(actions,privileged,tasks,upcoming)
+    nodes=milestones(actions,privileged,tasks,upcoming,include_sources=not filing_only)
     if app.config.get('UNIFIED_LOCAL') and privileged:
         import meeting_flow
         meeting_flow.project(rows,tasks,nodes)
@@ -327,6 +346,8 @@ def home(task_items=None,*,area=None):
     if project.get('status')=='迁移待复核':
         project['pendingStage']=not project.get('registered') or (
             app.config.get('UNIFIED_LOCAL') and one('select desk.pending_stage() pending')['pending'])
+    if filing_only:
+        return filing_summary(project,nodes,events)
     if app.config.get('UNIFIED_LOCAL') and privileged:
         project['advice']=meeting_flow.stage_advice(project,nodes)
     if task_items is not None:
@@ -379,7 +400,12 @@ queries={
  exists(select from zr.version newer where newer.prior=p.file) superseded,
  exists(select from desk.account a where a.project_id=t.project_id and a.enabled and a.level in ('admin','operator')
          and a.login=coalesce(p.assignee,f.assignee)) available
- from task t join object o on o.id=t.id left join desk.follow_link f on f.task=t.id
+ from task t
+ -- Keep the unique-key lookup per visible task. Flattening this join can scan
+ -- the entire object registry, evaluating the project policy for every row.
+ join lateral (select rev,source_batch,source_key,created_at from object
+               where id=t.id offset 0) o on true
+ left join desk.follow_link f on f.task=t.id
  left join desk.task_node tn on (tn.project_id,tn.task)=(t.project_id,t.id)
  left join lateral (select * from desk.task_plan tp where tp.project_id=t.project_id and tp.task=t.id order by tp.rev desc limit 1) p on true
  left join version incoming on incoming.id=case when left(o.source_key,7)='intake:' then substring(o.source_key from 8)::uuid end

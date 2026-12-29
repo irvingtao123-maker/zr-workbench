@@ -9,7 +9,8 @@ const source=['05-lists-reviews','09-trace'].map(name=>
 test('verification failure after review clears stale records and keeps a usable retry',async()=>{
   const main={dataset:{},innerHTML:'上次复核'};
   const ctx={current:'review',user:{level:'operator'},generation:2,token:'t',canVisit:()=>true,
-    casePages:{},cloudTimer:null,clearTimeout(){},reviewRows:[],$:()=>main,
+    casePages:{},cloudTimer:null,clearTimeout(){},reviewRows:[],$:s=>s==='main'?main:null,
+    AbortController,catalog:null,selectedProject:'',
     esc:s=>s.replaceAll('<','&lt;'),button:(label,a,cls,id)=>label+id,
     api:async()=>{throw Error('需核对专户<测试>')}};
   runInNewContext(source,ctx);

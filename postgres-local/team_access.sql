@@ -15,24 +15,30 @@ CREATE OR REPLACE FUNCTION hub.matches(lvl text,member jsonb) RETURNS boolean
  SELECT coalesce(member=CASE lvl WHEN 'lawyer' THEN '["lawyer","editor"]'::jsonb
  WHEN 'reader' THEN '["case_reader","viewer"]'::jsonb WHEN 'operator' THEN '["admin","manager"]'::jsonb END,false)
 $$;
+-- Resolve the requested identity before checking its complete file access.
+-- hub.file has a unique (project_id,fid). A missing row or NULL ACL match
+-- must fail closed just like a wrong version or revoked grant.
 CREATE OR REPLACE FUNCTION hub.cloud_account(uid uuid) RETURNS TABLE(login text,project_id uuid,level text)
  LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
- SELECT a.login,a.project_id,a.level
- FROM (SELECT login,project_id,subject,'operator' AS level FROM hub.signin
-       UNION ALL SELECT login,project_id,subject,level FROM hub.team) i
+ WITH candidate AS MATERIALIZED (
+ SELECT a.login,a.project_id,a.level,p.subject
+ FROM (SELECT login,project_id,subject,'operator' AS level FROM hub.signin WHERE subject=uid
+       UNION ALL SELECT login,project_id,subject,level FROM hub.team WHERE subject=uid) i
  JOIN desk.account a USING(login,project_id,level)
  JOIN hub.binding b USING(project_id) JOIN hub.principal p USING(project_id,login)
- WHERE i.subject=uid AND p.subject=i.subject::text AND a.enabled
+ WHERE p.subject=i.subject::text AND a.enabled
  AND b.healthy AND b.checked>now()-interval '150 seconds'
  AND b.scope->>3 <> p.subject AND hub.matches(a.level,b.members->p.subject)
- AND EXISTS (SELECT FROM hub.protected z WHERE z.project_id=b.project_id)
+ )
+ SELECT c.login,c.project_id,c.level FROM candidate c
+ WHERE EXISTS (SELECT FROM hub.protected z WHERE z.project_id=c.project_id)
  AND NOT EXISTS (
   SELECT FROM hub.protected z LEFT JOIN hub.file f
-  ON (z.project_id,z.fid,z.sha)=(f.project_id,f.fid,f.sha)
-  AND f.state='正常' AND p.subject=ANY(f.acl)
-  WHERE z.project_id=b.project_id AND f.fid IS NULL)
- AND NOT EXISTS (SELECT FROM hub.file f WHERE f.project_id=b.project_id AND f.state='正常'
-    AND f.local_id IS NOT NULL AND (p.subject=ANY(f.acl)) IS NOT TRUE)
+  ON (z.project_id,z.fid)=(f.project_id,f.fid)
+  WHERE z.project_id=c.project_id
+    AND (f.state='正常' AND z.sha=f.sha AND c.subject=ANY(f.acl)) IS NOT TRUE)
+ AND NOT EXISTS (SELECT FROM hub.file f WHERE f.project_id=c.project_id AND f.state='正常'
+    AND f.local_id IS NOT NULL AND (c.subject=ANY(f.acl)) IS NOT TRUE)
 $$;
 CREATE OR REPLACE FUNCTION hub.ready() RETURNS boolean
  LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$

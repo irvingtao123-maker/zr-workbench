@@ -23,15 +23,16 @@ function say(text){
   const box=dialog.open?dialog.querySelector('.error'):$('#msg');
   box.textContent=displayTerm(text);clearTimeout(timer);timer=setTimeout(()=>box.textContent='',5000);
 }
-async function api(path,data,blob=false,localOnly=false,retry=2){
+async function api(path,data,blob=false,localOnly=false,retry=2,signal){
   const start=token,scope=authEpoch,project=selectedProject;
-  const res=await fetch(deskPrefix+'/api/'+path,{headers:{...projectHeaders(),...(localOnly?{'X-Desk-Local-Minutes':'1'}:{}),Authorization:'Bearer '+token,...(data instanceof FormData?{}:{'Content-Type':'application/json'})},method:data?'POST':'GET',body:data instanceof FormData?data:data?JSON.stringify(data):undefined,cache:'no-store',credentials:'same-origin'});
+  const res=await fetch(deskPrefix+'/api/'+path,{signal,headers:{...projectHeaders(),...(localOnly?{'X-Desk-Local-Minutes':'1'}:{}),Authorization:'Bearer '+token,...(data instanceof FormData?{}:{'Content-Type':'application/json'})},method:data?'POST':'GET',body:data instanceof FormData?data:data?JSON.stringify(data):undefined,cache:'no-store',credentials:'same-origin'});
   if(start!==token||scope!==authEpoch) throw Error('会话已变化');
   const safeReplay=['upload','login','admin/login'].includes(path)&&res.headers.get('X-Desk-Retry')==='lock-rollback';
   if((!data||safeReplay)&&!blob&&retry>0&&res.status===503&&res.headers.get('Retry-After')==='1'){
     await new Promise(resolve=>setTimeout(resolve,retry===2?1000:2000));
     if(start!==token||scope!==authEpoch||project!==selectedProject)throw Error('会话已变化');
-    return api(path,data,blob,localOnly,retry-1)
+    signal?.throwIfAborted();
+    return api(path,data,blob,localOnly,retry-1,signal)
   }
   if(res.status===401&&token)signIn();
   if(!res.ok)throw Error((await res.json()).error);
@@ -54,6 +55,7 @@ const entry=location.pathname.slice(deskPrefix.length);
 const adminEntry=entry==='/admin',passwordEntry=adminEntry||entry==='/local';
 let authEpoch=0;
 function resetView(){
+  navigationRequest?.abort();
   unmountPerson?.();unmountPerson=null;
   selectedProject='';catalog=null;revealTrials=false;
   filters.clear();claimDrafts.clear();reviewRows=[];checkSearch='';checkFilter='全部';authEpoch++;clearTimeout(cloudTimer);clearTimeout(timer);$('#msg').textContent='';
@@ -91,9 +93,12 @@ function releaseSession(){
   fetch(deskPrefix+'/api/logout',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:'{}',keepalive:true,credentials:'same-origin'}).catch(()=>{});
 }
 async function explicitLogout(confirmed=null){
+  if(signingOut)return;
+  signingOut=true;
+  navigationRequest?.abort();
   const isCloud=user?.cloud===true;
-  if(isCloud)sessionStorage.setItem('zr-reauth','1');
   try{
+    if(isCloud)sessionStorage.setItem('zr-reauth','1');
     const result=confirmed||await api('logout',{cloud:isCloud});
     if(isCloud){
       // The cloud web client has its own OIDC ID token when the cloud UI was opened.
@@ -116,6 +121,7 @@ async function explicitLogout(confirmed=null){
     }
     signIn();
   }catch(e){signIn();if(isCloud)cloudNotice('已退出工作台','退出尚未确认，请关闭浏览器后重试。','再次登录')}
+  finally{signingOut=false}
 }
 async function enterCloud(){
   const stamp=++authEpoch;

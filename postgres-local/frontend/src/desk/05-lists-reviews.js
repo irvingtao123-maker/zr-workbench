@@ -21,12 +21,38 @@ function renderList(key,h){
    search.oninput=()=>{page=0;list()};list();
  }
 }
-let navigationCount=0;
+let navigationCount=0,navigationRequest=null;
+function showNavigationProgress(key,signal){
+  const status=$('#navProgress'),main=$('main');
+  if(!status||!main)return;
+  const group=sectionOf(key);
+  const target=Array.from(document.querySelectorAll('aside button')).find(b=>b.dataset.id===group);
+  const label=key===group?projectTitle(key):sections[group]?.find(([id])=>id===key)?.[1]||projectTitle(key);
+  status.textContent='正在加载'+label+'…';
+  main.setAttribute('aria-busy','true');
+  target?.setAttribute('data-loading','');
+  const clear=()=>{
+    status.textContent='';
+    main.removeAttribute('aria-busy');
+    target?.removeAttribute('data-loading');
+  };
+  signal.addEventListener('abort',clear,{once:true});
+  return clear;
+}
 async function nav(key,fromReview=false,automatic=false){
+ if(user&&!canVisit(key))throw Error('当前账号无权查看');
+ if(automatic&&navigationCount)return false;
+ navigationRequest?.abort();
+ const request=navigationRequest=new AbortController();
  const expected=generation+1;
  navigationCount++;
- try{return await renderNavigation(key,fromReview,automatic)}
+ let clear;
+ try{
+   if(user&&!automatic)clear=showNavigationProgress(key,request.signal);
+   return await renderNavigation(key,fromReview,automatic,request.signal);
+ }
  catch(e){
+   if(request.signal.aborted)return false;
    // Leaving review or cloud clears the old page before a request. On
    // failure offer a retry, without restoring sensitive or stale rows.
    if(!automatic&&generation===expected&&token&&user&&
@@ -38,11 +64,17 @@ async function nav(key,fromReview=false,automatic=false){
          button('重新载入','nav','',key);
      }
    }
+   request.abort();
    throw e;
- }finally{navigationCount--}
+ }finally{
+   if(navigationRequest===request){
+     navigationRequest=null;
+     clear?.();
+   }
+   navigationCount--;
+ }
 }
-async function renderNavigation(key,fromReview=false,automatic=false){
-  if(user&&!canVisit(key))throw Error('当前账号无权查看');
+async function renderNavigation(key,fromReview,automatic,signal){
   if(current==='center'&&key!=='center')filters.delete('centerScope');
   if(current==='review'&&!automatic){clearTimeout(cloudTimer);reviewRows=[];$('main').textContent='正在加载…'}
   if(current==='cloud' && key!=='cloud'){
@@ -57,43 +89,55 @@ async function renderNavigation(key,fromReview=false,automatic=false){
   }
   const section=Object.hasOwn(casePages,key);
   const endpoint=section?'procedure':['home','accounts','shares','checks','trace','cloud','center','govern','board'].includes(key)?key:'list/'+key;
-  const h=key==='review'?await getReviews():await api(key==='trace'?'trace?view=overview':endpoint);
-  if(version!==generation)return;
+  const read=path=>api(path,undefined,false,false,2,signal);
+  const stale=()=>signal.aborted||version!==generation||(automatic&&document.hidden);
+  // Authenticate first. Sample the home revision before loading its dependent
+  // data. Preserve the review batch and its existing audit and error handling.
+  const primary=key==='review'?getReviews(signal):read(key==='trace'?'trace?view=overview':endpoint);
   if(!user){
+    const h=await primary;
+    if(stale())return false;
     const valid=passwordEntry ? !h.user.cloud && (h.user.level==='admin')===adminEntry : h.user.cloud&&(h.user.level==='operator'||(h.user.team&&['lawyer','reader'].includes(h.user.level)));
     if(!valid)throw Error('当前账号与登录入口不匹配');
-    if(h.unified){catalog=await api('projects');if(!selectedProject&&catalog.primary)selectedProject=catalog.primary}
-    if(version!==generation)return;
-    user=h.user;
-    if(user.independent&&user.roster&&user.level!=='guest'){
-      const result=await api('team/names');
-      if(version!==generation)return;
-      user.roster=result.labels;
+    const projects=h.unified?await read('projects'):null;
+    if(stale())return false;
+    if(h.user.independent&&h.user.roster&&h.user.level!=='guest'){
+      const result=await read('team/names');
+      if(stale())return false;
+      h.user.roster=result.labels;
     }
+    catalog=projects;
+    if(!selectedProject&&catalog?.primary)selectedProject=catalog.primary;
+    user=h.user;
     shell();
     if(user.level==='guest'){views.shares[2]='id 副本编号|expires 有效期至';return nav('shares')}
     views.shares[2]='title 来源|edition 版次|recipient 接收账号|expires 有效期至|status 状态'
+  }else if(key==='home'||key==='review'){
+    await primary;
+    if(stale())return false;
   }
-  if(key==='trace' && catalog && (['operator','admin'].includes(user.level)||user.teamWork===true)){
-    if(selectedProject||catalog.primaryAutomation){h.origin=await api('origins')}
-    if(!selectedProject || catalog.independentResearch!==false){
-      const research=await api('investigation');
-      if(!h.origin?.rows?.length)h.origin={rows:research.rows||[],reports:{},primaryLedger:true};
-      h.origin.research=research;
-    }
-    if(version!==generation)return;
-  }else if((selectedProject||catalog?.primaryAutomation)&&canReadFile()&&['home','claims','checks','trace'].includes(key)){
-    h.origin=await api('origins');
-    if(version!==generation)return;
-  }
-  // Resolve the header counts before displaying the page. An unavailable list
-  // is not an empty one, and must not hide a successful sibling request.
+  const trace=key==='trace'&&catalog&&(['operator','admin'].includes(user.level)||user.teamWork===true);
+  const origin=(selectedProject||catalog?.primaryAutomation)&&(trace||canReadFile()&&['home','claims','checks','trace'].includes(key));
+  const research=trace&&(!selectedProject||catalog.independentResearch!==false);
   const incoming=catalog&&canReadFile()&&['trace','checks','disposal','valuation','procedure','opinion','review','contracts','payments'].includes(key);
   const routed=(selectedProject||catalog?.primaryAutomation)&&canReadFile()&&['checks','review','trace'].includes(key);
-  const [materials,tasks]=await Promise.allSettled([
-    incoming?api('incoming?view='+key):null,routed?api('list/tasks?area='+key):null
+  // At most three independent reads at a time outside the review batch.
+  // Header failures stay distinguishable from empty lists and from each other.
+  const extras=()=>Promise.allSettled([
+    incoming?read('incoming?view='+key):null,routed?read('list/tasks?area='+key):null
   ]);
-  if(version!==generation)return;
+  const [h,origins,investigation,early]=await Promise.all([
+    primary,origin?read('origins'):null,research?read('investigation'):null,
+    incoming&&!routed?extras():null
+  ]);
+  if(stale())return false;
+  if(origin)h.origin=origins;
+  if(research){
+    if(!h.origin?.rows?.length)h.origin={rows:investigation.rows||[],reports:{},primaryLedger:true};
+    h.origin.research=investigation;
+  }
+  const [materials,tasks]=early||await extras();
+  if(stale())return false;
   // The user may have started an edit while the refresh request was in flight.
   if(automatic&&holdLiveView()){
     liveNotice();
@@ -193,7 +237,7 @@ function monitorReviewAccess(h){
       unavailable:rows?h.unavailable:h.unavailable.concat('云盘资料')});
   },30000);
 }
-async function getReviews(){
+async function getReviews(signal){
   const endpoints=['checks','procedure','trace','center','govern','cloud/pending'];
   if(user.independent)endpoints.pop();
   if(selectedProject||catalog?.primaryAutomation)endpoints.push('origins');
@@ -205,6 +249,7 @@ async function getReviews(){
       rows.push({group,title,state,go,id,seq,selection,canAct:(user.level==='lawyer'||user.teamWork===true)&&eligible&&['待律师复核','待复核','送审'].includes(state)});
   };
   const results=await Promise.allSettled(endpoints.map(p=>api(['center','govern','trace'].includes(p)?p+'?view=review':p)));
+  if(signal?.aborted)return;
   for(const [i,result] of results.entries()){
     const key=endpoints[i];
     if(result.status!=='fulfilled'){unavailable.push(key==='cloud/pending'?'云盘资料':key==='releases'?'客户稿':key==='procedure'?'办理记录':views[key]?.[0]||'部分事项');continue}

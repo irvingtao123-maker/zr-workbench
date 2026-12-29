@@ -1,11 +1,61 @@
 """HTTP boundary for the loopback-only desk. Do not log request content."""
-import re, secrets, time, hashlib
+import gzip, os, re, secrets, time, hashlib, zlib
 import psycopg
 from flask import g,request,abort,jsonify
 from werkzeug.exceptions import HTTPException
 from psycopg.rows import tuple_row
 import cloud_oidc
 from schema_release import expected, verify_permissions
+
+
+# Only fixed, read-only JSON projections. No detail views, user-controlled
+# selections, authentication responses or downloads. Review any schema change
+# here before adding another route; the key check is a secondary safeguard.
+_GZIP_VIEWS = {
+    '/api/investigation': ('product_investigation', 'investigation'),
+    '/api/center': ('center',),
+    '/api/govern': ('overview_fact',),
+    '/api/list/files': ('listing',),
+}
+# Match ASCII field names in one pass without parsing large JSON objects again.
+_PRIVATE_FIELD = re.compile(
+    rb'"(?:a(?:ccess[_-]?token|pi[_-]?key|uthorization|uth[_-]?token|ctor|ccount)|'
+    rb'c(?:lient[_-]?secret|redentials?|ookie|srf(?:[_-]?token)?)|'
+    rb's(?:ecret|ession(?:[_-]?(?:token|id))?|igning[_-]?key)|'
+    rb'p(?:assword(?:[_-]?hash)?|rivate[_-]?key)|i(?:dentity|d[_-]?token)|'
+    rb'user(?:name|[_-]?id)?|token|bearer[_-]?token|login|errors?|refresh[_-]?token)"\s*:')
+
+
+def _compress_view(res):
+    if (request.method != 'GET' or request.endpoint not in _GZIP_VIEWS.get(request.path, ())
+            or request.query_string or request.content_length or not g.get('touch_session')
+            or 'Range' in request.headers or 'Transfer-Encoding' in request.headers
+            or request.cache_control.no_transform or res.status_code != 200
+            or res.mimetype != 'application/json' or res.direct_passthrough or res.is_streamed
+            or not 4096 <= (res.content_length or 0) <= 32 * 1024**2
+            or any(h in res.headers for h in ('Content-Encoding', 'Content-Disposition', 'Content-Range',
+                'Set-Cookie', 'Authorization', 'Authentication-Info', 'WWW-Authenticate',
+                'X-Auth-Token', 'X-Session-ID', 'X-API-Key', 'X-CSRF-Token',
+                'ETag', 'Content-MD5', 'Digest', 'Content-Digest', 'Repr-Digest'))):
+        return
+    if '*' not in res.vary:
+        res.vary.add('Accept-Encoding')
+    accepted = request.accept_encodings
+    # Require explicit support. Do not opt wildcard-only or ambiguous clients in.
+    if (sum(name.lower() == 'gzip' for name, _ in accepted) != 1
+            or accepted.best_match(['gzip', 'identity']) != 'gzip'):
+        return
+    raw = res.get_data()
+    if _PRIVATE_FIELD.search(raw.lower()):
+        return
+    try:
+        encoded = gzip.compress(raw, compresslevel=1, mtime=0)
+    except (OSError, zlib.error):
+        return
+    if len(encoded) < len(raw):
+        res.set_data(encoded)
+        res.content_length = len(encoded)
+        res.headers['Content-Encoding'] = 'gzip'
 
 
 def team_member(app,one):
@@ -15,6 +65,8 @@ def team_member(app,one):
 
 
 def install(app,db,one,get_host):
+    gzip_enabled = os.environ.get('ZR_HTTP_GZIP') == '1'
+
     @app.before_request
     def before():
         g.req_id=secrets.token_hex(12)
@@ -81,6 +133,7 @@ def install(app,db,one,get_host):
 
     @app.after_request
     def finish(res):
+        no_transform = res.cache_control.no_transform
         res.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
             'Referrer-Policy':'no-referrer','Cross-Origin-Resource-Policy':'same-origin',
             'Content-Security-Policy':"default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
@@ -107,6 +160,11 @@ def install(app,db,one,get_host):
                 res.mimetype='application/json'
                 res.status_code=503
                 res.headers['Cache-Control']='no-store'
+        # Release DB locks first, and never transform a failed commit's error.
+        if no_transform:
+            res.cache_control.no_transform = True
+        elif gzip_enabled:
+            _compress_view(res)
         res.headers['X-Request-ID']=g.req_id
         ms=int((time.monotonic()-g.req_start)*1000)
         if res.status_code>=500 or ms>=2000:
