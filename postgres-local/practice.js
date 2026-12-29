@@ -588,6 +588,31 @@ function renderBoard(h){
  '<p class="muted">空白表示尚未核齐。向客户共享时，请从项目资料生成脱敏稿。</p><div class="row">'+button('逐笔明细','bizLines')+button('按产品查看','bizProduct')+(user.level==='operator'&&!user.teamWork?'':button('客户稿审定','bizReleases'))+button('核对口径','bizQuestions')+button('查看金额核对','nav','','govern')+((user.level==='lawyer'||user.teamWork===true)?button('冻结内部核对表','bizFreeze','primary'):'')+button('打印当前核对表','bizPrint')+'</div></section>'+
  '<section class="card"><h2>版本记录</h2>'+table('at 冻结时间|author 律师|digest 版本校验值',h.snapshots.map(x=>({...x,digest:x.digest.slice(0,16)})),x=>button('查看版本','bizVersion','link',x.id)+button('导出明细','bizExport','link',x.id))+'</section>';
 }
+async function boardDetail(view){
+ const board=boardData,stamp=generation;
+ if(!board||current!=='board')return;
+ const products=view==='products';
+ const title=products?'按产品查看 · 申报金额':'逐笔申报明细 · 元';
+ modal(title,'','<p class="muted" data-board-pending role="status">正在核对最新明细…</p>','','');
+ const pending=dialog.querySelector('[data-board-pending]');
+ const request=new AbortController();
+ const stop=()=>{if(!dialog.open)request.abort()};
+ const active=()=>dialog.open&&pending.isConnected&&board===boardData&&current==='board'&&generation===stamp;
+ dialog.addEventListener('close',stop);
+ try{
+   const h=await api('board?view='+view,undefined,false,false,2,request.signal);
+   if(!active())return;
+   if(!board.digest||h.digest!==board.digest)throw Error('依据已更新，请关闭窗口并刷新交付材料后再核对。');
+   pending.outerHTML=products?
+     '<p>原件复核仅列已确认的申报金额，与说明书分别统计。未核齐的金额保留空白。</p>'+table('name 产品|lines 申报行|amount 申报合计',h.body.products.map(x=>({...x,lines:x.seq.join('、')}))):
+     '<p>说明书按原列金额展示，原件建档仅列复核通过的记录。可在债权申报逐笔核对依据。</p>'+contributionTable(h.body);
+ }catch(e){
+   if(active()){
+     pending.setAttribute('role','alert');
+     pending.textContent=e.message||'加载失败，请关闭窗口后重试。';
+   }
+ }finally{dialog.removeEventListener('close',stop)}
+}
 async function showRegion(path){
  const host=dialog.querySelector('.sourceRegion'),start=token;
  const ticket=String(Number(host?.dataset.ticket||0)+1);
@@ -610,7 +635,7 @@ async function practiceAction(a,id){
     if(current==='center'&&centerData.docs.has(id))return centerAction('centerDoc',id);
     return
  }
- if(a==='bizProduct')return modal('按产品查看 · 申报金额','','<p>原件复核仅列已确认的申报金额，与说明书分别统计。未核齐的金额保留空白。</p>'+table('name 产品|lines 申报行|amount 申报合计',boardData.body.products.map(x=>({...x,lines:x.seq.join('、')}))),'','');
+ if(a==='bizProduct'||a==='bizLines')return boardDetail(a==='bizProduct'?'products':'lines');
  if(a==='bizExport'){
     const res=await api('board/'+id+'?export=1',null,true),url=URL.createObjectURL(await res.blob());
     const link=document.createElement('a');link.href=url;link.download='内部核对-'+id+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);return
@@ -667,7 +692,6 @@ async function practiceAction(a,id){
    dialog.close();modal('银行影像 · 金额核对','','<div class="sourceRegion"></div>'+button('查看本页文字','bizPP','link',id+'/1')+button('原件','download','link',id),'','');
    return showRegion('pp/'+id+'/1/'+i)
  }
- if(a==='bizLines')return modal('逐笔申报明细 · 元','','<p>说明书按原列金额展示，原件建档仅列复核通过的记录。可在债权申报逐笔核对依据。</p>'+contributionTable(boardData.body),'','');
  if(a==='bizQuestions'){
     const h=boardData.body;
     const metric=(...names)=>h.metrics.filter(m=>names.includes(m.name)&&m.expected);

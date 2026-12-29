@@ -16,13 +16,13 @@ function mount(rows,entries){
   const flowBody={},targets={traceSankey:trace,productResearch:research,flowSelect:{},flowBody,flowResearch,flowMetric:{},viewScope:{setAttribute(){}},viewFunds:{setAttribute(){}}};
   const posted=[];
   const api=async (endpoint,arg)=>{
-    if(endpoint==='trace/scope')return {products:entries};
+    if(endpoint==='trace/scope?pick=first')return {products:entries};
     if(arg)posted.push(arg.product);
     return model.research;
   };
   const model={rows,reports:{'样例1号':['报告甲'],'样例11号':['报告乙']},research:{
     rows:[],book:{},results:{},sources:{},runs:[{id:'71',product:'样例1号',started:'2026-01-03',status:'调查中'}]}};
-  const context={generation:1,traced:null,api,model,setInterval(){},uiIcon:()=>'',canReadFile:()=>true,canEdit:()=>true,esc:String,
+  const context={generation:1,traced:null,api,model,AbortController,setInterval(){},uiIcon:()=>'',canReadFile:()=>true,canEdit:()=>true,esc:String,
     money:String,tdoc:id=>id,table:()=>"",button:(t,a,c,id)=>t+' '+id,say(){},$:(id)=>targets[id.slice(1)],ResizeObserver:class{constructor(){return observe}},
     CustomEvent:class{constructor(type,{detail}){this.type=type;this.detail=detail}}};
   runInNewContext([

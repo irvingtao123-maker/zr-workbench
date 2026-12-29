@@ -525,8 +525,11 @@ def install(app,one,rows,guard,field,audit,content):
         g.c.execute('insert into desk.case_step(project_id,subject,rev,actor,decision,reason,principal_login) values(%s,%s,%s,%s,%s,%s,%s)',
           (g.p,k,a['rev']+1,g.name,decision,field('reason',1000),principal()))
         audit('事项'+decision,str(k));return dict(ok=True)
-    def summary():
-        by=register(rows);facts=build(rows)
+    def summary(*,core=False):
+        by=register(rows)
+        # Projected GETs skip unadopted candidate analysis. All contributors
+        # to the frozen statement remain in its digest, including evidence.
+        facts=build(rows,core=True) if core else build(rows)
         originals=facts['approvedOrigins']
         entries=[dict(key=f['key'],label=f['label'],value=f['chosen'],rev=f['rev'],choice=f['choice']) for f in facts['facts']+originals if f['state']=='通过']
         contributions=[{k:f[k] for k in ('key','label','source','amount','state','chosen','rev','revision','evidence')} for f in facts['facts'] if f['kind']=='申报']
@@ -550,12 +553,40 @@ def install(app,one,rows,guard,field,audit,content):
     @app.get('/api/board')
     def board():
         guard('admin','operator','lawyer')
-        result=summary()
-        quality=one("""select count(*) files,count(*) filter(where state<>'已解析') limited,
-         (select count(*) from desk.pp_page p join zr.version v on v.id=p.file and v.sha256=p.sha where not exists(select from zr.version where prior=v.id)) pages,
-         (select count(*) from desk.cross_link l join desk.current_amount a on a.id=l.source where version='terms-2' and not exists(select from zr.version where prior=a.file)) groups from desk.extraction e join zr.version v on v.id=e.file
-         where e.sha=v.sha256 and not exists(select from zr.version where prior=v.id)""")
-        return dict(body=result,digest=digest(result),quality=quality,
+        view=request.args.get('view')
+        result=summary(core=view in ('summary','lines','products'))
+        stamp=digest(result)
+        if view=='lines':
+            fields=('key','label','source','amount','state','chosen','rev')
+            return dict(digest=stamp,body=dict(contributions=[
+                {k:x[k] for k in fields} for x in result['contributions']]))
+        if view=='products':
+            return dict(digest=stamp,body=dict(products=result['products']))
+        if view=='summary':
+            result={k:result[k] for k in ('metrics','collections','version')}
+            # Scan versions under the caller's RLS once. Page and extraction
+            # counts use the same live file/hash pairs. Count every terms-2
+            # link, even when multiple links refer to the same current amount.
+            quality=one("""with visible as materialized (
+                 select project_id,id,sha256,prior from zr.version),
+              live as materialized (
+                 select v.project_id,v.id,v.sha256 from visible v where not exists(
+                    select 1 from visible n where n.prior=v.id))
+              select count(*) files,count(*) filter(where e.state<>'已解析') limited,
+                (select count(*) from desk.pp_page p join live v
+                   on (v.project_id,v.id,v.sha256)=(p.project_id,p.file,p.sha)) pages,
+                (select count(*) from desk.cross_link l join desk.current_amount a
+                   on (a.project_id,a.id)=(l.project_id,l.source)
+                 where l.version='terms-2' and not exists(
+                   select 1 from visible n where n.prior=a.file)) groups
+              from desk.extraction e join live v
+                on (v.project_id,v.id,v.sha256)=(e.project_id,e.file,e.sha)""")
+        else:
+            quality=one("""select count(*) files,count(*) filter(where state<>'已解析') limited,
+             (select count(*) from desk.pp_page p join zr.version v on v.id=p.file and v.sha256=p.sha where not exists(select from zr.version where prior=v.id)) pages,
+             (select count(*) from desk.cross_link l join desk.current_amount a on a.id=l.source where version='terms-2' and not exists(select from zr.version where prior=a.file)) groups from desk.extraction e join zr.version v on v.id=e.file
+             where e.sha=v.sha256 and not exists(select from zr.version where prior=v.id)""")
+        return dict(body=result,digest=stamp,quality=quality,
            snapshots=rows("select id,author,digest,to_char(created,'YYYY-MM-DD HH24:MI') at from desk.statement order by created desc"))
     def revalidate(body):
         by={x['id']:x for x in body['basis']}

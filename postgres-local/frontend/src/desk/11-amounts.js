@@ -208,17 +208,63 @@ async function centerAction(a,id){
  dialog.querySelector('form').dataset.rev=prev?.rev||0;
  dialog.querySelector('form').dataset.locator=loc;
 }
+// All pages for these ranges share the same compact, authorized projection.
+// Cross-document filters need all candidates to preserve global search semantics.
+function governEndpoint(){
+ return ['申报','总额','去账','季末运用'].includes(govMode)?'govern?view=core':'govern';
+}
+function governAnalysis(h){
+ return '已分析 '+h.modelCount+' / '+h.groupCount+' 组，自动建议仅供核对。';
+}
 function renderGovern(h){
  govData=h;
  const modes=['申报','总额','去账','季末运用','收付与回款线索','候选组','跨文档','产品及金额相符','底稿以外匹配','仅底稿匹配','缺单位或金额','背景或条款','重复出处','冲突与提示','送审','通过','已判读','待判读'];
  $('main').innerHTML=pageHead('govern',button('刷新','nav','','govern'))+
- '<details class="card compact"><summary>金额汇总与计算口径</summary><div class="auditGrid">'+h.metrics.map(m=>'<article><small>'+esc(m.name)+'　'+m.count+' / '+m.expected+'</small><b>'+esc(m.amount==null?'待核齐':money(m.amount))+'</b></article>').join('')+'</div>'+
- '<p>正文、表一、表二分别列示。律师逐笔复核后再汇总采用额。已分析 '+h.modelCount+' / '+h.groupCount+' 组，自动建议仅供核对。</p></details>'+
+ '<details class="card compact" id="govMetrics"><summary>金额汇总与计算口径</summary><div class="auditGrid">'+h.metrics.map(m=>'<article><small>'+esc(m.name)+'　'+m.count+' / '+m.expected+'</small><b>'+esc(m.amount==null?'待核齐':money(m.amount))+'</b></article>').join('')+'</div>'+
+ '<p>正文、表一、表二分别列示。律师逐笔复核后再汇总采用额。<span id="govAnalysis">'+(h.core?'':esc(governAnalysis(h)))+'</span></p></details>'+
  '<section class="card"><div class="row listTools"><select id="govFilter" aria-label="核对范围">'+modes.map(t=>'<option value="'+t+'">'+(t==='申报'?'逐笔申报':displayTerm(t))+'</option>').join('')+'</select>'+
  '<input id="govSearch" type="search" placeholder="搜索 #23、金额、文件或提示" aria-label="搜索金额依据" value="'+esc(govQ)+'"></div><div id="govResults"></div></section>';
- $('#govFilter').value=govMode;
- $('#govFilter').onchange=e=>{govMode=e.target.value;govPage=0;govQ='';$('#govSearch').value='';govList()};
- $('#govSearch').oninput=e=>{govPage=0;govQ=e.target.value;govList()};govList()
+ const filter=$('#govFilter'),search=$('#govSearch'),metrics=$('#govMetrics'),analysis=$('#govAnalysis');
+ if(h.core){
+   let loading=false;
+   metrics.ontoggle=async()=>{
+     if(!metrics.open||loading||govData!==h)return;
+     loading=true;
+     analysis.textContent='正在统计判读结果…';
+     try{
+       const counts=await api('govern?view=counts');
+       if(govData===h&&current==='govern'){
+         analysis.textContent=governAnalysis(counts);
+         metrics.ontoggle=null;
+       }
+     }catch{
+       if(govData===h&&current==='govern')analysis.textContent='判读统计暂不可用，收起后重新展开可重试。';
+     }finally{loading=false}
+   };
+ }
+ filter.value=govMode;
+ filter.onchange=async()=>{
+   const previous=[govMode,govPage,govQ];
+   govMode=filter.value;govPage=0;govQ='';search.value='';
+   if(!h.core||governEndpoint()!=='govern')return govList();
+   // Reuse navigation cancellation, authentication and error handling. Never
+   // report an empty range while its candidate data is still outstanding.
+   filter.disabled=search.disabled=true;
+   $('#govResults').innerHTML='<p role="status">正在载入跨文档金额依据…</p>';
+   try{
+     await nav('govern');
+   }catch(e){
+     if(govData===h&&current==='govern')say(e.message||'金额依据未能载入，请重试');
+   }finally{
+     if(govData===h&&current==='govern'){
+       [govMode,govPage,govQ]=previous;
+       filter.value=govMode;search.value=govQ;
+       filter.disabled=search.disabled=false;
+       govList();
+     }
+   }
+ };
+ search.oninput=e=>{govPage=0;govQ=e.target.value;govList()};govList()
 }
 function govList(){
  const q=govQ.trim().toLowerCase();
@@ -241,8 +287,8 @@ function govList(){
 }
 async function govAction(a,id){
  if(a==='govPrev'||a==='govNext'){govPage+=a==='govPrev'?-1:1;return govList()}
- const h=await api('govern/'+id);
- if(current!=='govern')return;
+ const visible=govData,h=await api('govern/'+id);
+ if(current!=='govern'||govData!==visible)return;
  if(dialog.open)dialog.close();
  const advice=govData.advice;
  let body='<p>'+esc(h.label)+' · '+esc(h.kind)+' · '+esc(h.state)+'</p>'+

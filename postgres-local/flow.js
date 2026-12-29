@@ -322,12 +322,22 @@ return function renderSankey(h,state){
    choice.disabled=false;
  }
  function change(mode,key=state.product){
+   if(read&&key!==state.product&&!choice.disabled){
+     // Returning to the still verified scope must not wait for an abandoned
+     // "all" read, even if the server finishes it after the user moves on.
+     if(loading&&request){request.abort();loadVersion++;loading=false}
+     loadError=false;
+   }
    if(mode!==state.mode||key!==state.product){
      state.drawer='';state.edge=null;state.seq=null;state.path=null;
      if(key!==state.product)state.period=null;
    }
    state.mode=mode;state.product=key;
    if(read)choice.value=key;
+   if(read&&mode==='scope'&&products.some(p=>p.deferred&&(key==='all'||key===p.key))){
+     loadProducts();
+     return;
+   }
    safeDraw();
  }
  function blank(message,actions='',missing=false){
@@ -571,17 +581,32 @@ return function renderSankey(h,state){
  function safeDraw(){
    try{draw()}catch(e){redraw=()=>{};blank(e.message)}
  }
+ // The selected clause is validated in the same guarded route as "all".
+ // A late reply must not overwrite a newer selection or an unrelated view.
+ let loadVersion=0,request=null;
  async function loadProducts(){
-   loading=true;loadError=false;choice.disabled=true;
+   const version=++loadVersion;
+   const pick=state.product||'first',prefetch=h.scopeRequest;
+   delete h.scopeRequest;
+   request?.abort();
+   request=prefetch?null:new AbortController();
+   loading=true;loadError=false;
+   if(version===1)choice.disabled=true;
+   else announce(products.find(p=>p.key===state.product));
    if(state.mode==='scope')safeDraw();
    try{
-     const data=await api('trace/scope');
-     if(!active())return;
+     const data=await (prefetch||api('trace/scope?pick='+encodeURIComponent(pick),undefined,false,false,2,request.signal));
+     if(!active()||version!==loadVersion)return;
+     if(!data||!Array.isArray(data.products))throw Error('期类依据加载失败');
      loading=false;products=data.products;
      setupChoice();
+     if(state.mode==='scope'&&products.some(p=>p.deferred&&(state.product==='all'||state.product===p.key))){
+       if(pick===state.product)throw Error('期类依据已变化');
+       return loadProducts();
+     }
      safeDraw();
    }catch(e){
-     if(!active())return;
+     if(!active()||version!==loadVersion)return;
      loading=false;loadError=true;announce(null);
      if(state.mode==='scope'||state.product!==primary&&state.product!=='all')safeDraw();
      else say('其他期类暂不可用，请重新打开投向追踪。');

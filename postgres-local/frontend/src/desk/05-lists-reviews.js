@@ -93,7 +93,9 @@ async function renderNavigation(key,fromReview,automatic,signal){
   const stale=()=>signal.aborted||version!==generation||(automatic&&document.hidden);
   // Authenticate first. Sample the home revision before loading its dependent
   // data. Preserve the review batch and its existing audit and error handling.
-  const primary=key==='review'?getReviews(signal):read(key==='trace'?'trace?view=overview':endpoint);
+  const initial=key==='trace'?'trace?view=overview':key==='board'?'board?view=summary':
+    key==='govern'?governEndpoint():endpoint;
+  const primary=key==='review'?getReviews(signal):read(initial);
   if(!user){
     const h=await primary;
     if(stale())return false;
@@ -127,7 +129,7 @@ async function renderNavigation(key,fromReview,automatic,signal){
     incoming?read('incoming?view='+key):null,routed?read('list/tasks?area='+key):null
   ]);
   const [h,origins,investigation,early]=await Promise.all([
-    primary,origin?read('origins'):null,research?read('investigation'):null,
+    primary,origin?read('origins'):null,research?read('investigation?view=summary'):null,
     incoming&&!routed?extras():null
   ]);
   if(stale())return false;
@@ -135,6 +137,15 @@ async function renderNavigation(key,fromReview,automatic,signal){
   if(research){
     if(!h.origin?.rows?.length)h.origin={rows:investigation.rows||[],reports:{},primaryLedger:true};
     h.origin.research=investigation;
+  }
+  // Request only the selected contract alongside the task and intake headers.
+  // The chart owns rendering, retry and generation checks for this promise.
+  if(key==='trace'&&canReadFile()){
+    const state=filters.get('traceView');
+    if(!state?.investigation){
+      const pick=state?.product||h.pendingSeries||h.plan?.id||'first';
+      h.scopeRequest=read('trace/scope?pick='+encodeURIComponent(pick)).catch(()=>null);
+    }
   }
   const [materials,tasks]=early||await extras();
   if(stale())return false;

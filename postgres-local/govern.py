@@ -58,10 +58,18 @@ def reference_sources(rows,seq=None):
         a.proposed,a.proposed_kind,a.title,a.edition,a.sha256,a.pos,a.offset_start
         from desk.fact_source a """+("where a.seq=%s " if seq is not None else "")+"order by a.id",(seq,) if seq is not None else ())
 
-def all_sources(rows):
+def all_sources(rows,proof_files=None):
     # As in desk.fact_source, under the caller's RLS. First resolve each visible
     # file and its active revision once. Avoid the per-amount repeat of the title,
     # version and most recent opinion queries. test_govern_timing compares every field.
+    # The statement needs every numbered reference, the declared total and
+    # the payment/report documents. Include all visible copies by content hash:
+    # conflicting opinions on a duplicate must still invalidate approval.
+    # The other fingerprint fields include kind and seq, so a duplicate of a
+    # numbered item or of the declared total is already in that same set.
+    subset="" if proof_files is None else """
+        where a.seq<>0 or a.kind='申报债权总额'
+           or v.sha256 in (select sha256 from versions where id=any(%s::uuid[]))"""
     return rows("""with versions as materialized (
             select id,doc,prior,sha256,edition,project_id from zr.version),
         files as materialized (
@@ -78,7 +86,8 @@ def all_sources(rows):
          z.rev review_rev,z.state review_state,z.proposed,z.kind proposed_kind,
          v.title,v.edition,v.sha256,a.pos,a.offset_start
         from desk.current_amount a join files v on (a.project_id,a.file,a.engine)=(v.project_id,v.id,v.engine)
-        left join latest z on z.candidate=a.id order by a.id""",())
+        left join latest z on z.candidate=a.id"""+subset+" order by a.id",
+        () if proof_files is None else (proof_files,))
 
 def target_revision(rows,key):
     # A claim revision uses only its own current sources, proof files and history.
@@ -125,13 +134,39 @@ def payment_flags(leg,proofs,transactions):
     if not proofs:flags.append('缺原件或已换版')
     return flags
 
-def build(rows,focus=None,*,claim_revision=False,reviewer=None):
+def monetary_traces(rows,seq):
+    legs={};reports={};transactions=defaultdict(set);expected=0
+    for series in trace_data.mapped_series(rows):
+        if seq is not None and seq not in series['sequences']:continue
+        expected+=len(series['sequences'])
+        try:h=trace_data.data(rows,series['id'])
+        except ValueError:continue  # incomplete mappings still count toward required coverage
+        if not h:continue
+        for leg in h['legs']:
+            legs[leg['seq']]=leg
+            transactions[leg['paid']].add(leg['tx'])
+        for report in h['reports']:reports[report['id']]=report
+    return legs,reports,transactions,expected
+
+def build(rows,focus=None,*,claim_revision=False,reviewer=None,core=False):
+    """core is a read projection. Never use it for a detail, review or decision."""
+    if core and (focus is not None or claim_revision or reviewer is not None):
+        raise ValueError('incompatible amount projection')
     seq=int(focus[1:]) if claim_revision else None
     events=defaultdict(list)
     for e in rows("""select key,rev,stamp,state,actor,reason,choice,to_char(created,'YYYY-MM-DD HH24:MI') at
       from desk.fact_event order by rev desc""",()):events[e['key']].append(e)
-    src=reference_sources(rows,seq) if claim_revision else all_sources(rows)
-    links={} if claim_revision else {x['source']:x for x in rows("select source,fingerprint,data from desk.cross_link where version='terms-2'",())}
+    if core:
+        legs,reports,transactions,expected=monetary_traces(rows,seq)
+        # An adopted candidate can contribute evidence and a revision to
+        # the board digest. In that case keep the entire visible source set.
+        approved_keys={k for k,v in events.items() if k.startswith('C') and v[0]['state']=='通过'}
+        proof_files={p['file'] for leg in legs.values() for p in leg['proofs'] if p['role']=='银行影像'}
+        proof_files.update(r['file'] for r in reports.values())
+        src=all_sources(rows) if approved_keys else all_sources(rows,list(proof_files))
+    else:
+        src=reference_sources(rows,seq) if claim_revision else all_sources(rows)
+    links={} if claim_revision or core else {x['source']:x for x in rows("select source,fingerprint,data from desk.cross_link where version='terms-2'",())}
     active=[];associations={}
     byfile=defaultdict(list); groups=defaultdict(list); seqs=defaultdict(list)
     for x in src:
@@ -149,7 +184,7 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None):
     if len({l['seq'] for l in bills})!=len(bills) or len({l['file'] for l in bills})>1:
         abort(409,'申报说明书或明细序号不唯一，请先核对适用版本')
     from semantic import MODEL,codes
-    reviews,profiles=current_reviews(rows,active)
+    reviews,profiles=({}, {}) if core else current_reviews(rows,active)
     roles={fp:role for fp,(role,_) in profiles.items()}
     facts=[];consumed=set();detail=None
     for fp,ref in groups.items():
@@ -162,8 +197,11 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None):
         if any('副本复核意见不一致' in x['checks'] for x in refs):flags.append('副本复核意见不一致')
         if any(p.get('newer') for p in proofs):flags.append('引用有新版')
         if any(x['review_state'] for x in refs):flags.append('候选已办理，核对历史')
-        stamp=digest([key,value,refs,flags,choices,proofs,extra])
         history=events[key]
+        # Unreviewed candidate rows expose no revision on a list. Detail,
+        # decision, history and snapshot paths still compute the original stamp.
+        stamp=(digest([key,value,refs,flags,choices,proofs,extra])
+               if kind!='候选组' or history or focus==key else None)
         last=history[0] if history else {}
         state=('需重核' if last.get('stamp')!=stamp else last['state']) if history else '待核'
         row=dict(key=key,label=label,kind=kind,amount=value,state=state,flags=flags,refs=len(refs),
@@ -187,17 +225,8 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None):
         return row
     def take(refs):
         for x in refs:consumed.add(x['fingerprint'])
-    legs={};reports={};transactions=defaultdict(set);expected=0
-    for series in trace_data.mapped_series(rows):
-        if claim_revision and seq not in series['sequences']:continue
-        expected+=len(series['sequences'])
-        try:h=trace_data.data(rows,series['id'])
-        except ValueError:continue  # incomplete mappings still count toward required coverage
-        if not h:continue
-        for leg in h['legs']:
-            legs[leg['seq']]=leg
-            transactions[leg['paid']].add(leg['tx'])
-        for report in h['reports']:reports[report['id']]=report
+    if not core:
+        legs,reports,transactions,expected=monetary_traces(rows,seq)
     # Completeness is measured over all visible workbooks, even on the fast
     # single-claim submission path. Only the current row's evidence is priced.
     if claim_revision:
@@ -256,11 +285,12 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None):
         x=groups[fp][0];d=associations.get(fp,{})
         if x['amount'] and len(d.get('plans',[]))==1 and d['status'] not in ('背景或条款','副本目录冲突'):
             return d['plans'][0],x['amount']
-    for fp in groups:
-        b=bucket(fp)
-        if b and fp not in consumed:matching[b].append(fp)
+    if not core:
+        for fp in groups:
+            b=bucket(fp)
+            if b and fp not in consumed:matching[b].append(fp)
     for fp,ref in groups.items():
-        if fp in consumed:continue
+        if fp in consumed or (core and 'C'+fp not in approved_keys):continue
         x=ref[0];flags=list(x['checks'])
         if len(ref)>1:flags.append('同内容多出处')
         if x['amount'] is None:flags.append('识别数值待核' if x['unit']=='元' and any('分隔' in z or '漏位' in z for z in x['checks']) else '单位不明')
@@ -272,6 +302,7 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None):
         if blocked:choices={}
         related=associations.get(fp,{})
         f=add('C'+fp,x['title'],'候选组',x['amount'],ref,flags,choices,extra=x['kind'])
+        if core:continue
         if fp in roles:
             f['sourceRole']=roles[fp]
             f['sourceUse']=profiles[fp][1]
@@ -325,6 +356,7 @@ def build(rows,focus=None,*,claim_revision=False,reviewer=None):
     measure('全批复核采用',[x['chosen'] for x in lines if x['state']=='通过'],len(bills))
     approved=signed_originals(rows)
     measure('原件复核 · 已确认申报',[x['amount'] for x in approved],len(approved))
+    if core:return dict(metrics=metrics,facts=facts,approvedOrigins=approved)
     return dict(metrics=metrics,facts=facts,approvedOrigins=approved,total=len(src),unique=len(groups),advice=advice,
            modelCount=sum('judgement' in x for x in facts),groupCount=sum(x['kind']=='候选组' for x in facts))
 
@@ -332,7 +364,15 @@ def install_govern(app,rows,one,guard,field,audit,content):
     @app.get('/api/govern')
     def overview_fact():
         guard('admin','operator','lawyer')
-        if request.args.get('view')!='review':
+        view=request.args.get('view')
+        if view=='core':
+            h=build(rows,core=True)
+            return dict(core=True,metrics=h['metrics'],advice=advice,
+                        facts=[x for x in h['facts'] if x['kind']!='候选组'])
+        if view=='counts':
+            h=build(rows)
+            return dict(modelCount=h['modelCount'],groupCount=h['groupCount'])
+        if view!='review':
             return build(rows)
         # No event means no submitted or stale decision. Check within this user's project.
         if not one('select exists(select from desk.fact_event where project_id=%s) as present',(g.p,))['present']:

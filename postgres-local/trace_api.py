@@ -46,8 +46,12 @@ def install_trace(app,rows,one,guard,field,audit,content):
         from trace_scope import scope_products
         scope_access()
         from trace_data import trace_index
+        pick=request.args.get('pick')
+        if pick is not None:
+            if len(request.args.getlist('pick'))!=1:abort(400)
+            if pick not in ('all','first'):pick=str(identify(pick))
         supported={l['seq'] for l in trace_index(rows).values()}
-        products=scope_products(rows,content,g.p)
+        products=scope_products(rows,content,g.p,pick=pick)
         for p in products:
             p['mapped']=bool(p['seqs']) and set(p['seqs']).issubset(supported)
         return dict(products=products)

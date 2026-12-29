@@ -17,7 +17,8 @@ build.py identity.py login-theme.conf local-preview.py package_sources.py reprod
 model.py runner.py minute_client.py smoke.py parity.py replay.py
 ops.sh pool.sh activate.sh release.sh stage.sh revert.sh model.sh""".split())
 NODE_TESTS = tuple('frontend/test/'+name+'.test.mjs' for name in
-                   ('plan','archive-delivery','follow-work','trace-pick','review-routing','record-correction','trace-lifecycle','navigation'))
+                   ('plan','archive-delivery','follow-work','trace-pick','review-routing','record-correction','trace-lifecycle','navigation',
+                    'govern-demand','board-demand','trace-demand'))
 BUILD = ('frontend/build.mjs', 'frontend/package.json', 'frontend/package-lock.json',
          'frontend/tsconfig.json')
 # Files in COMMON must survive the release build byte for byte. Business logic has no overlay.

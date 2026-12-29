@@ -226,6 +226,26 @@ def split_runs(recent):
         else:previous.append(item)
     return runs,results,previous
 
+def source_labels(c,payload):
+    refs=sorted(set(cited_hashes(payload)))
+    if not refs:return {}
+    return {r['sha']:os.path.basename(r['title']) for r in c.execute(
+        'select sha,title from desk.research_source where sha=any(%s::text[])',(refs,))}
+
+def selected_book(book,product):
+    # Match the contract tab's existing split and whitespace rules, including
+    # numbered variants such as 1 and 11, without fuzzy product joins.
+    def compact(value):
+        return re.sub(r'[\t-\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]','',value)
+    out={key:[item for item in book.get(key,[])
+              if compact(item['values'][0].split('·')[0])==product]
+         for key in ('合同与投向','公开线索','逐项补证')}
+    leads=[compact(''.join(str(x) if x is not None else '' for x in item['values'][2:5]))
+           for item in out['公开线索']]
+    out['候选资产']=[item for item in book.get('候选资产',[])
+                  if any(compact(item['values'][0]) in text for text in leads)]
+    return out
+
 def api(cloud=False):
     if g.user['level'] not in ('admin','operator') and not g.get('team_work'):abort(403)
     if cloud and not hasattr(g,'shadow'):
@@ -242,6 +262,22 @@ def api(cloud=False):
            exists(select from desk.delivery y where y.file=v.id and not exists(select from desk.removal z
               where (z.project_id,z.path)=(y.project_id,y.path) and z.desired<>'恢复')))""",(g.p,)).fetchall()
     visible={v['product'] for v in data if v.get('product')}
+    def ledger():
+        return c.execute("select count(*) lines,sum(principal)::text principal,sum(amount)::text amount from zr.line where project_id=%s",(g.p,)).fetchone()
+    view=request.args.get('view')
+    if view in ('summary','product'):
+        expected={'view'} if view=='summary' else {'view','key'}
+        if (request.method!='GET' or set(request.args)!=expected
+               or any(len(request.args.getlist(k))!=1 for k in expected)):abort(400)
+        # Keys keep product names out of access logs. Always re-evaluate the
+        # visible set above; neither the key nor an earlier run grants access.
+        catalog={p:hashlib.sha256(p.encode()).hexdigest() for p in visible}
+        if view=='summary':return dict(rows=official,ledger=ledger(),catalog=catalog,runs=[])
+        key=request.args['key']
+        if not re.fullmatch('[0-9a-f]{64}',key):abort(400)
+        selected=[name for name,k in catalog.items() if k==key]
+        if len(selected)!=1:abort(403)
+        visible=set(selected)
     if request.method=='POST':
         s=g.body.get('product')
         if not isinstance(s,str):abort(400)
@@ -258,6 +294,8 @@ def api(cloud=False):
             array(select jsonb_object_keys(result->'depth')) plans from desk.research_run
             where id=%s and product=%s and result is not null and status not in ('排队中','调查中')""",(int(ident),product)).fetchone()
         if not previous:abort(404)
+        if request.args.get('labels')=='1':
+            return dict(previous,sources=source_labels(c,previous['result']))
         return previous
     if 'depth' in request.args:
         plan=request.args['depth']
@@ -273,6 +311,8 @@ def api(cloud=False):
             row=c.execute("""select payload,checked::text from desk.asset_path a join desk.asset_link l using(plan)
                 where a.plan=%s and l.product=%s limit 1""",(plan,product)).fetchone()
         if not row:abort(404)
+        if request.args.get('labels')=='1':
+            return dict(row,sources=source_labels(c,row['payload']))
         return row
     sha=request.args.get('sha')
     if sha:
@@ -292,6 +332,7 @@ def api(cloud=False):
         ('合同与投向','公开线索','逐项补证','候选资产','承诺与注意事项') order by seq""")
     book=collections.defaultdict(list)
     for r in rows:book[r['section']].append(r['payload'])
+    if view=='product':book=selected_book(book,selected[0])
     # A pending or failed run must not inherit findings from the previous run.
     recent=c.execute("""with ranked as (
         select product,id,status,started,result,row_number() over(partition by product order by id desc) n
@@ -302,13 +343,15 @@ def api(cloud=False):
           case when n=1 then array(select jsonb_object_keys(result->'depth')) end plans
         from ranked where n<=6 order by product,n""",(list(visible),))
     runs,results,previous=split_runs(recent)
-    sources={r['sha']:os.path.basename(r['title']) for r in c.execute('select sha,title from desk.research_source')}
+    sources=(source_labels(c,results) if view=='product' else
+             {r['sha']:os.path.basename(r['title']) for r in c.execute('select sha,title from desk.research_source')})
     entity=c.execute("select payload->>'summary' as summary from desk.research_archive where section='主体核查'").fetchone()
     depth=c.execute("""select a.plan,array_agg(distinct l.product) as products,
         jsonb_array_length(a.payload->'links') as joins from desk.asset_path a
         join desk.asset_link l using(plan) where l.product=any(%s::text[]) group by a.plan order by a.plan""",(list(visible),)).fetchall()
-    ledger=c.execute("select count(*) lines,sum(principal)::text principal,sum(amount)::text amount from zr.line where project_id=%s",(g.p,)).fetchone()
-    return dict(rows=official,ledger=ledger,depth=depth,book=book,runs=runs,previous=previous,results=results,sources=sources,entity=entity['summary'] if entity else '')
+    detail=dict(depth=depth,book=book,runs=runs,previous=previous,results=results,sources=sources,entity=entity['summary'] if entity else '')
+    if view=='product':return dict(detail,key=key)
+    return dict(detail,rows=official,ledger=ledger())
 
 
 if __name__=='__main__':

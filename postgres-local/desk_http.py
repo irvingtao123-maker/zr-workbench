@@ -8,8 +8,8 @@ import cloud_oidc
 from schema_release import expected, verify_permissions
 
 
-# Only fixed, read-only JSON projections. No detail views, user-controlled
-# selections, authentication responses or downloads. Review any schema change
+# Only fixed, read-only JSON projections. No free text, authentication
+# responses or downloads. Review any schema change
 # here before adding another route; the key check is a secondary safeguard.
 _GZIP_VIEWS = {
     '/api/investigation': ('product_investigation', 'investigation'),
@@ -26,9 +26,19 @@ _PRIVATE_FIELD = re.compile(
     rb'user(?:name|[_-]?id)?|token|bearer[_-]?token|login|errors?|refresh[_-]?token)"\s*:')
 
 
+def _compact_query():
+    # Only canonical, server-listed views. The product key is matched to
+    # the currently authorised catalog before any 200 response is produced.
+    if not request.query_string:
+        return True
+    if request.path == '/api/investigation':
+        return bool(re.fullmatch(rb'view=product&key=[a-f0-9]{64}', request.query_string))
+    return request.path == '/api/govern' and request.query_string == b'view=core'
+
+
 def _compress_view(res):
     if (request.method != 'GET' or request.endpoint not in _GZIP_VIEWS.get(request.path, ())
-            or request.query_string or request.content_length or not g.get('touch_session')
+            or not _compact_query() or request.content_length or not g.get('touch_session')
             or 'Range' in request.headers or 'Transfer-Encoding' in request.headers
             or request.cache_control.no_transform or res.status_code != 200
             or res.mimetype != 'application/json' or res.direct_passthrough or res.is_streamed

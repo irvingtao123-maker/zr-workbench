@@ -268,13 +268,49 @@ function bindResearch(data){
  if(!graph){root.remove();return}
  // One authoritative contract/tranche selector drives the chart, evidence and investigation.
  let selected=null,scope=null,past=null;
+ const index=data.research.catalog?data.research:null;
+ let detailRequest=null,unavailable=false;
+ async function readSelection(signal){
+   if(!index)return api('investigation');
+   const key=Object.hasOwn(index.catalog,selected)?index.catalog[selected]:null;
+   if(!key)throw Error('调查范围发生变化，请刷新重试');
+   const result=await api('investigation?view=product&key='+encodeURIComponent(key),undefined,false,false,2,signal);
+   if(result.key!==key)throw Error('产品已更新，请刷新重试');
+   return {...index,...result};
+ }
+ async function loadSelection(){
+   detailRequest?.abort();
+   const request=detailRequest=new AbortController();
+   data.research=index;unavailable=false;
+   draw();
+   try{
+     const detail=await readSelection(request.signal);
+     if(!root.isConnected||request.signal.aborted)return;
+     data.research=detail;
+   }catch(e){
+     if(!root.isConnected||request.signal.aborted)return;
+     unavailable=true;
+   }finally{
+     if(detailRequest===request)detailRequest=null;
+   }
+   draw();
+ }
  function select(item){
-   if(scope?.key!==item?.key)past=null;
+   const changed=scope?.key!==item?.key;
+   if(changed)past=null;
    scope=item;
    const raw=simple(item?.plan||'');
    const normalized=(products.includes(raw)?raw:raw.replace(/^中融[-－—–]?/,'').replace(/集合资金信托计划$/,'')).replace(/(?<!\d)0+(?=\d+号)/g,'');
    const names=products.filter(p=>simple(p).replace(/(?<!\d)0+(?=\d+号)/g,'')===normalized);
-   selected=names.length===1?names[0]:null;
+   const product=names.length===1?names[0]:null;
+   const reload=changed||product!==selected;
+   selected=product;
+   if(index&&reload){
+     detailRequest?.abort();
+     data.research=index;
+     past=null;
+     if(selected)return loadSelection();
+   }
    draw();
  }
  graph.addEventListener('trace-selection',e=>select(e.detail));
@@ -295,13 +331,25 @@ function bindResearch(data){
    if(!scope&&ledger?.lines)toolbar.textContent='台账本金 · '+ledger.lines+' 笔　'+money(ledger.principal)+' 元';
    return
  }
+ const source=scope.file?data.rows:(data.research.rows?.length?data.research.rows:data.rows);
+ const records=source.filter(x=>x.product===selected&&(scope.file?x.file===scope.file:x.series===scope.key));
+ const principal=records.every(x=>x.principal!=null)&&records.length?exactPrincipal(records):'待核';
+ const totals='<div class="researchTotals"><span>'+(scope.file?(records[0]?.postedSeq?'所选合同本金':'原件本金（待核）'):'所选期类本金')+'</span><strong>'+esc(principal)+'</strong><span>元</span><span class="researchCount">'+records.length+(scope.file?' 笔合同':' 笔申报')+'</span></div>';
+ if(index&&data.research===index){
+   toolbar.innerHTML=totals+'<div class="researchActions">'+button('逐笔核对','nav','link','checks')+'<button type="button" id="researchStart" disabled>调查资料待载入</button></div>';
+   root.innerHTML='<h3>产品调查 · '+esc(scope.name)+'</h3>'+(unavailable?
+     '<p role="alert">当前产品的调查资料暂不可用。</p><button type="button" id="researchRetry">重新载入调查</button>':
+     '<p role="status">正在载入当前产品的调查资料…</p>');
+   if(unavailable)root.querySelector('#researchRetry').onclick=loadSelection;
+   return;
+ }
  const {book,runs,sources,results,previous=[]}=data.research;
  const group=k=>(book[k]||[]).filter(x=>simple(x.values[0])===selected);
  const history=group('公开线索'),plans=group('合同与投向'),asks=group('逐项补证');
  const latest=runs.find(x=>x.product===selected),status=past||latest;
  const r=past?.result||(Object.hasOwn(results,selected)?results[selected]:null);
  const pending=['排队中','调查中'].includes(latest?.status);
- const file=(sha,page)=>'<button class="link" data-proof="'+esc(sha)+'" data-page="'+Number(page)+'">'+esc(sources[sha]||'公开原文')+' · 第 '+Number(page)+' 页</button>';
+ const file=(sha,page)=>'<button class="link" data-proof="'+esc(sha)+'" data-page="'+Number(page)+'">'+esc(past?.sources?.[sha]||sources[sha]||'公开原文')+' · 第 '+Number(page)+' 页</button>';
  const evidence=x=>'<p>'+(x.via?'<b>'+esc(x.term)+'</b> · 同文出现 '+file(x.via,x.bridge)+'（产品见第 '+Number(x.start)+' 页）<br>':'')+esc(x.quote)+'<br>'+file(x.sha,x.page)+'</p>';
  const web=r?.web?.sources||[];
  const notices=r?.official?.items||[];
@@ -311,9 +359,6 @@ function bindResearch(data){
  '<text x="8" y="'+(unique.length*20+8)+'" fill="currentColor">'+esc(selected)+'</text>'+
  unique.map((t,i)=>'<path d="M115 '+(unique.length*20+4)+' C180 '+(unique.length*20+4)+' 195 '+(i*40+22)+' 252 '+(i*40+22)+'" stroke="#9c7136" fill="none" stroke-dasharray="5 5"/><text x="264" y="'+(i*40+27)+'" fill="currentColor">'+esc(t)+'　·　另见 '+r.more.filter(x=>x.term===t).length+' 份公开件</text>').join('')+'</svg></div>':'';
 
- const source=scope.file?data.rows:(data.research.rows?.length?data.research.rows:data.rows);
- const records=source.filter(x=>x.product===selected&&(scope.file?x.file===scope.file:x.series===scope.key));
- const principal=records.every(x=>x.principal!=null)&&records.length?exactPrincipal(records):'待核';
  const prior=previous.filter(x=>x.product===selected);
  const reports=(data.reports[selected]||[]).map((id,i)=>button('报告 '+(i+1),'history','link',id)).join(' ');
  const asset=(book['候选资产']||[]).filter(x=>history.some(y=>y.values.slice(2,5).join('').replace(/\s/g,'').includes(x.values[0].replace(/\s/g,''))));
@@ -321,7 +366,7 @@ function bindResearch(data){
  const oldDepth=(past?[]:data.research.depth||[]).filter(x=>x.products.includes(selected)&&!nearby.some(y=>y.plan===x.plan));
  const opt=x=>'<option value="'+esc(x.plan)+'" data-run="'+esc(x.run||'')+'">'+esc(x.plan)+(x.plan===selected?' · 当前产品':' · 待核关联')+'</option>';
  const depthPanel=nearby.length||oldDepth.length?'<details id="depthPanel"><summary>追查融资、担保与回款</summary><p>先查持仓，再核交易。下层计划收到的钱不能直接计入客户回款。</p><label>查阅对象　<select id="depthPlan"><option value="">请选择计划</option><optgroup label="本次调查">'+nearby.map(opt).join('')+'</optgroup><optgroup label="历史核查，非本次结果">'+oldDepth.map(opt).join('')+'</optgroup></select></label><div id="depthSteps"></div></details>':'';
- toolbar.innerHTML='<div class="researchTotals"><span>'+(scope.file?(records[0]?.postedSeq?'所选合同本金':'原件本金（待核）'):'所选期类本金')+'</span><strong>'+esc(principal)+'</strong><span>元</span><span class="researchCount">'+records.length+(scope.file?' 笔合同':' 笔申报')+'</span></div>'+
+ toolbar.innerHTML=totals+
  '<div class="researchActions">'+button('逐笔核对','nav','link','checks')+'<button type="button" id="researchStart" class="primary" '+(pending?'disabled':'')+'>'+uiIcon('scan-search',16)+(pending?'调查中':'主动调查')+'</button></div>';
  root.innerHTML='<div class="researchToolbar"><h3>产品调查 · '+esc(scope.name)+'</h3><div>'+reports+'</div></div>'+
  plans.map(({values:v})=>'<h3 class="researchPlan">'+esc(v[0])+'</h3><dl class="researchFacts"><dt>合同约定</dt><dd>'+esc(v[5])+section('合同依据',esc(v[8]))+'</dd><dt>报告披露</dt><dd>'+esc(v[7])+'</dd></dl>').join('')+
@@ -361,8 +406,9 @@ function bindResearch(data){
    if(!plan)return;
    try{
      const run=chooser.selectedOptions[0]?.dataset.run||'';
-     const {payload:d,checked}=await api('investigation?'+new URLSearchParams({depth:plan,product:selected,run}));
+     const {payload:d,checked,sources:labels}=await api('investigation?'+new URLSearchParams({depth:plan,product:selected,run,labels:'1'}));
      if(!chooser.isConnected||chooser.value!==plan)return;
+     if(labels)Object.assign(sources,labels);
      const stages=['融资','担保','执行','处置','回款'];
      const needs=['借款或回购合同及放款凭证','担保合同、登记和解除记录','执行裁定、案号和查封清单','成交裁定、拍卖成交款及分配表','计划收款回单、按期分配表及客户到账流水'];
      const lines=stages.map((k,i)=>{
@@ -399,7 +445,7 @@ function bindResearch(data){
    start.disabled=true;
    try{
      const result=await api('investigation',{product});
-     if(!root.isConnected)return;
+     if(!root.isConnected||product!==selected)return;
      if(start.isConnected)past=null;
      await refresh();
      if(root.isConnected&&product===selected)say(result.queued?'已安排调查':'已有近期调查，三分钟内不重复提交');
@@ -410,7 +456,7 @@ function bindResearch(data){
    if(history){
      try{
        const ident=history.dataset.runHistory,product=selected;
-       const record=ident?await api('investigation?'+new URLSearchParams({history:ident,product})):null;
+       const record=ident?await api('investigation?'+new URLSearchParams({history:ident,product,labels:'1'})):null;
        if(!history.isConnected||selected!==product)return;
        past=record;draw();
      }catch(e){say(e.message)}
@@ -428,7 +474,11 @@ function bindResearch(data){
    }catch(x){say(x.message)}
  };
  }
- async function refresh(){const latest=await api('investigation');if(root.isConnected){data.research=latest;draw()}}
+ async function refresh(){
+   const before=data.research,product=selected;
+   const latest=await readSelection();
+   if(root.isConnected&&product===selected&&data.research===before){data.research=latest;draw()}
+ }
  select(graph.traceProduct);
  let checking=false;
  const timer=setInterval(async()=>{
@@ -437,7 +487,7 @@ function bindResearch(data){
    checking=true;
    const before=data.research;
    try{
-     const latest=await api('investigation');
+     const latest=await readSelection();
      if(root.isConnected&&!pausePolling()&&before===data.research&&JSON.stringify(latest.runs)!==JSON.stringify(before.runs)){
        data.research=latest;draw()
      }

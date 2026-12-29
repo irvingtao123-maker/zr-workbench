@@ -40,7 +40,7 @@ function desk(level='operator'){
 test('a new user action immediately owns feedback and supersedes a late response',async()=>{
   const {ctx,calls,main,status,renders,buttons,resolve,paths}=desk();
   const first=ctx.nav('trace');
-  assert.deepEqual(paths(),['trace?view=overview','origins','investigation']);
+  assert.deepEqual(paths(),['trace?view=overview','origins','investigation?view=summary']);
   assert.match(status.textContent,/trace/);
   assert.equal(main.attributes.get('aria-busy'),'true');
   assert.equal(ctx.current,'tasks');

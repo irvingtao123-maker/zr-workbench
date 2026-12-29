@@ -68,6 +68,19 @@ class GzipViews(unittest.TestCase):
         local = self.make_client('1', 'investigation')
         self.assertEqual(self.get('/api/investigation', client=local).content_encoding, 'gzip')
 
+    def test_projection_query_constraints(self):
+        product = '/api/investigation?view=product&key=' + 'a' * 64
+        for path in (product, '/api/govern?view=core'):
+            r = self.get(path)
+            self.assertEqual(r.content_encoding, 'gzip')
+            self.assertEqual(gzip.decompress(r.data), self.get(path, encoding=None).data)
+            self.assertTrue(r.cache_control.no_store)
+        for path in (product+'0', product[:-1], product+'&key=extra', product+'&text=echo',
+                     '/api/govern?view=core&search=free', '/api/center?view=core'):
+            self.plain(self.get(path))
+        self.make_response = lambda: jsonify(self.rows, session='protected')
+        self.plain(self.get(product))
+
     def test_disabled_unless_opted_in(self):
         for flag in (None, '0', 'yes', 'false'):
             res = self.get(client=self.make_client(flag))

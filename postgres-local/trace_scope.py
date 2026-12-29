@@ -184,21 +184,35 @@ def draft_clause(row,content):
                 quote=quote,label='合同条款',scope='本笔合同',status='原件摘录 · 待核'),''
 
 
-def scope_products(rows,content,project,only=None):
+def scope_products(rows,content,project,only=None,*,pick=None):
     groups = defaultdict(list)
     for row in rows(SOURCES,(project,project)):
         if only is None or row['id']==only:
             groups[row['id']].append(row)
     result = []
     from center_parse import ENGINE
-    for row in rows(DRAFTS,(ENGINE,project,only,only)):
-        clause,reason=draft_clause(row,content)
-        result.append(dict(key=str(row['file']),file=str(row['file']),plan=row['plan'],
+    drafts=rows(DRAFTS,(ENGINE,project,only,only))
+    # Keep the whole authorized selector, but verify PDFs only for the requested
+    # scope. The original endpoint and "all" always verify every eligible clause.
+    def deferred(key):
+        return pick is not None and pick!='all' and key!=pick
+    if pick not in (None,'all'):
+        keys=[str(r['file']) for r in drafts]+[str(k) for k in groups]
+        if keys and pick not in keys:pick=keys[0]
+    for row in drafts:
+        product=dict(key=str(row['file']),file=str(row['file']),plan=row['plan'],
                   name=row['plan']+' · '+row['contract_number'].rsplit('-E-',1)[-1],
-                  seqs=[],clause=clause,reason=reason))
+                  seqs=[],clause=None)
+        if deferred(product['key']):product['deferred']=True
+        else:product['clause'],product['reason']=draft_clause(row,content)
+        result.append(product)
     for key,sources in groups.items():
         row = sources[0]
         product = dict(key=str(key),name=row['raw_label'],plan=row['plan'],seqs=row['seqs'],clause=None)
+        if deferred(product['key']):
+            product['deferred']=True
+            result.append(product)
+            continue
         current = [s for s in sources if s['file'] and not s['newer'] and s['target_rev']==s['rev']]
         if not current:
             product['reason'] = '原件或对应期类已变更，请重新引证' if row['file'] else '尚无投资范围引证'
